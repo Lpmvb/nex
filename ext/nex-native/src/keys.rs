@@ -134,6 +134,23 @@ pub fn bindings(apple: bool) -> Vec<(String, Binding)> {
     out
 }
 
+/// The binding for a keystroke written as `bindings` spells it (`"escape"`,
+/// `"ctrl+c"`, `"shift+tab"`, `"space"`), for the phone key bar.
+pub fn binding_for(stroke: &str, apple: bool) -> Option<Binding> {
+    let stroke = stroke.trim().to_ascii_lowercase();
+    if stroke == "space" {
+        return Some(Binding { key: Key::Space, mods: Mods::empty(), codepoint: Some(' ') });
+    }
+    // A phone has no Cmd key: what Apple binds with cmd is sent as ctrl.
+    let lookup = if apple { stroke.clone() } else { stroke.strip_prefix("cmd+").map(|r| format!("ctrl+{r}")).unwrap_or_else(|| stroke.clone()) };
+    for apple_keys in [apple, true] {
+        if let Some((_, b)) = bindings(apple_keys).into_iter().find(|(s, _)| *s == lookup) {
+            return Some(b);
+        }
+    }
+    None
+}
+
 /// The bytes `b` sends to the program in `term`'s current modes.
 pub fn encode(encoder: &mut key::Encoder, term: &Terminal, b: &Binding) -> Vec<u8> {
     // Command's line editing keys send what Ghostty sends on macOS.

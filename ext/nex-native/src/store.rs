@@ -78,6 +78,10 @@ pub struct PaneTerm {
 
 pub struct Store {
     conn: RefCell<Option<Connection>>,
+    /// The server to connect to instead of the local one: `(address, token)`.
+    target: RefCell<Option<(String, String)>>,
+    /// Whether a dropped connection connects again (cleared by `disconnect`).
+    desired: Cell<bool>,
     pub status: Signal<Status>,
     pub model: Signal<JsonValue>,
     pub raw: RefCell<Model>,
@@ -104,6 +108,8 @@ pub fn store() -> Rc<Store> {
     let s = owner.run(|| {
         Rc::new(Store {
             conn: RefCell::new(None),
+            target: RefCell::new(None),
+            desired: Cell::new(true),
             status: signal(Status { state: "idle".into(), ..Status::default() }),
             model: signal(JsonValue::Null),
             raw: RefCell::new(Model::default()),
@@ -251,9 +257,49 @@ impl Store {
         });
     }
 
-    /// Connects to the local server, starting one when none runs. Resolves
-    /// once connected or failed; later drops reconnect on their own.
+    /// Connects to the server `address` and `token` name (another machine's),
+    /// keeping it for reconnects.
+    pub async fn connect_remote(self: &Rc<Self>, address: String, token: String) {
+        self.close_current();
+        *self.target.borrow_mut() = Some((address, token));
+        self.desired.set(true);
+        self.status.set(Status { state: "idle".into(), ..Status::default() });
+        self.connect().await;
+    }
+
+    /// Ends the connection and stops reconnecting.
+    pub fn disconnect(self: &Rc<Self>) {
+        self.desired.set(false);
+        *self.target.borrow_mut() = None;
+        self.close_current();
+        *self.raw.borrow_mut() = Model::default();
+        self.model.set(JsonValue::Null);
+        for t in self.terms.borrow().values() {
+            t.attached.set(false);
+            t.ready.set(false);
+        }
+        self.status.set(Status { state: "idle".into(), ..Status::default() });
+    }
+
+    /// Drops the connection; its reader thread's events are left behind
+    /// (the generation moves on, so they no longer apply).
+    fn close_current(&self) {
+        self.generation.set(self.generation.get() + 1);
+        if let Some(conn) = self.conn.borrow_mut().take() {
+            conn.close();
+        }
+        for (_, tx) in self.replies.borrow_mut().drain() {
+            let _ = tx.send(Reply::Error("The connection closed.".into()));
+        }
+    }
+
+    /// Connects to the target server (`connect_remote`), or the local server,
+    /// starting one when none runs. Resolves once connected or failed; later
+    /// drops reconnect on their own while a connection is wanted.
     pub async fn connect(self: &Rc<Self>) {
+        if !self.desired.get() {
+            return;
+        }
         if self.connected() || self.status.with_untracked(|s| s.state == "connecting") {
             return;
         }
@@ -262,10 +308,17 @@ impl Store {
             s.message = None;
         });
         let (tx, mut rx) = mpsc::unbounded::<ClientEvent>();
+        let target = self.target.borrow().clone();
         let result = blocking(move || -> Result<(Connection, Origin), String> {
-            let (ep, origin) = client::ensure_local_server().map_err(|e| e.to_string())?;
+            let (address, token, origin) = match target {
+                Some((address, token)) => (address, token, Origin::Remote),
+                None => {
+                    let (ep, origin) = client::ensure_local_server().map_err(|e| e.to_string())?;
+                    (ep.address, ep.token, origin)
+                }
+            };
             let tx2 = tx.clone();
-            let conn = Connection::connect(&ep.address, &ep.token, "Nex", move |ev| {
+            let conn = Connection::connect(&address, &token, "Nex", move |ev| {
                 let _ = tx2.unbounded_send(ev);
             })
             .map_err(|e| e.to_string())?;
@@ -293,8 +346,9 @@ impl Store {
                     Origin::Running => "running",
                     Origin::Spawned => "spawned",
                     Origin::Embedded => "embedded",
+                    Origin::Remote => "remote",
                 }
-                .into(),
+                .into()
             ),
             address: Some(conn.address.clone()),
             client_id: Some(conn.client_id),
@@ -316,10 +370,10 @@ impl Store {
         self.owner.run(|| {
             spawn(async move {
                 while let Some(ev) = rx.next().await {
-                    me.handle(ev);
+                    me.handle(gen_, ev);
                     // Take what else arrived before yielding.
                     while let Ok(Some(ev)) = rx.try_recv().map(Some) {
-                        me.handle(ev);
+                        me.handle(gen_, ev);
                     }
                 }
             });
@@ -327,6 +381,9 @@ impl Store {
     }
 
     fn schedule_reconnect(self: &Rc<Self>) {
+        if !self.desired.get() {
+            return;
+        }
         let me = self.clone();
         self.owner.run(|| {
             spawn(async move {
@@ -336,7 +393,10 @@ impl Store {
         });
     }
 
-    fn handle(self: &Rc<Self>, ev: ClientEvent) {
+    fn handle(self: &Rc<Self>, gen_: u32, ev: ClientEvent) {
+        if gen_ != self.generation.get() {
+            return;
+        }
         match ev {
             ClientEvent::Message(msg) => self.handle_msg(msg),
             ClientEvent::Closed(reason) => {

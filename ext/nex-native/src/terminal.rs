@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use nsh_base::input;
 use nsh_core::JsonValue;
+use nsh_core::{TouchEvent, TouchPhase};
 use nsh_core::canvas::{CanvasTextAlign, CanvasTextBaseline};
 use nsh_core::keymap::Modifiers;
 use nsh_core::prelude::*;
@@ -95,6 +96,10 @@ pub struct NexTerminalProps {
     /// The modifier that drags the pane instead of selecting ("super",
     /// "alt": Omarchy's Super-drag); none: presses select.
     pub pane_drag_modifier: Prop<Option<SharedString>>,
+    /// A modifier the phone's key bar latched for the next text typed into
+    /// the terminal: `"ctrl"` or `"alt"` (default none). The next typed text
+    /// uses it, then `ModifierUsed` says so and the bar clears the latch.
+    pub modifier: Prop<Option<SharedString>>,
     /// Send focus in/out reports to programs that ask (default on).
     #[prop(default = true)]
     pub report_focus: Prop<bool>,
@@ -139,6 +144,8 @@ pub enum NexTerminalEvent {
     /// "start", "move" or "end", at a point of the page.
     #[args(phase, x, y)]
     PaneDrag(SharedString, f64, f64),
+    /// The `modifier` prop was used by typed text: the latch is spent.
+    ModifierUsed,
 }
 
 /// The methods of a [`NexTerminal`]'s ref.
@@ -194,6 +201,15 @@ impl NexTerminalApi {
     /// Sends `text` to the program as typed.
     pub fn send_text(&self, text: String) {
         self.t.send(text.as_bytes());
+    }
+
+    /// Sends one key by name, as the key bar writes it: `"escape"`,
+    /// `"tab"`, `"up"`, `"ctrl+c"`, `"alt+b"`, `"shift+tab"`, `"space"`, ...
+    /// A name that is no bound key sends nothing.
+    pub fn key(&self, stroke: String) {
+        if let Some(b) = keys::binding_for(&stroke, cfg!(target_os = "macos")) {
+            self.t.send_key(&b);
+        }
     }
 
     /// Moves to the next match of the search (`backwards` for the previous).
@@ -272,6 +288,11 @@ struct View_ {
     last_cell: Rc<Cell<(u16, u16)>>,
     report_focus: Memo<bool>,
     pane_drag_modifier: Memo<Option<SharedString>>,
+    modifier: Memo<Option<SharedString>>,
+    /// The finger on the terminal, for scrolls and selections.
+    touch: Rc<RefCell<TouchState>>,
+    /// Points scrolled that did not make a whole line yet.
+    scroll_acc: Rc<Cell<f32>>,
     key_encoder: Rc<RefCell<gkey::Encoder>>,
     mouse_encoder: Rc<RefCell<mouse::Encoder>>,
     gesture: Rc<RefCell<Gesture>>,
@@ -298,6 +319,22 @@ fn mods_of(m: &Modifiers) -> Mods {
 
 fn viewport(col: u16, row: u16) -> GPoint {
     GPoint::Viewport(PointCoordinate { x: col, y: row as u32 })
+}
+
+/// The one finger the terminal is following.
+#[derive(Default)]
+struct TouchState {
+    finger: Option<u32>,
+    start_x: f32,
+    start_y: f32,
+    last_x: f32,
+    last_y: f32,
+    /// It moved far enough to be a drag, not a tap.
+    moved: bool,
+    /// The drag scrolls the scrollback.
+    scrolling: bool,
+    /// The drag extends a selection (after a long press).
+    selecting: bool,
 }
 
 impl View_ {
@@ -789,6 +826,170 @@ impl View_ {
         }
     }
 
+    /// Fingers on the terminal: a drag scrolls the scrollback, a drag after
+    /// a long press extends the selection. The mouse is reported as touches
+    /// on desktops too and is left to the mouse handlers.
+    fn touch(&self, e: &TouchEvent) {
+        let Some(p) = e.points.iter().find(|p| p.changed) else { return };
+        if p.pointer_type == PointerType::Mouse {
+            return;
+        }
+        let (lx, ly) = (p.location.x.0, p.location.y.0);
+        match e.phase {
+            TouchPhase::Start => {
+                let mut st = self.touch.borrow_mut();
+                *st = TouchState::default();
+                if e.points.len() == 1 {
+                    st.finger = Some(p.id);
+                    st.start_x = lx;
+                    st.start_y = ly;
+                    st.last_x = lx;
+                    st.last_y = ly;
+                }
+            }
+            TouchPhase::Move => {
+                let mut st = self.touch.borrow_mut();
+                if st.finger != Some(p.id) || st.selecting {
+                    if st.finger == Some(p.id) && st.selecting {
+                        self.select_drag_to(lx, ly);
+                        st.last_x = lx;
+                        st.last_y = ly;
+                    }
+                    return;
+                }
+                if !st.moved {
+                    let dx = lx - st.start_x;
+                    let dy = ly - st.start_y;
+                    if dx * dx + dy * dy < 64.0 {
+                        return;
+                    }
+                    st.moved = true;
+                    // Mostly sideways: no scroll (the app's own gestures).
+                    if dy.abs() >= dx.abs() * 0.5 {
+                        st.scrolling = true;
+                    }
+                }
+                if st.scrolling {
+                    let dy = ly - st.last_y;
+                    let m = self.metrics.get_untracked();
+                    // Finger down reveals the scrollback (negative Delta).
+                    let acc = self.scroll_acc.get() - dy / m.line_h;
+                    let whole = acc.trunc();
+                    self.scroll_acc.set(acc - whole);
+                    let n = whole as isize;
+                    if n != 0 {
+                        self.touch_scroll(n, lx, ly);
+                    }
+                }
+                st.last_x = lx;
+                st.last_y = ly;
+            }
+            TouchPhase::End => {
+                let selecting = self.touch.borrow().selecting;
+                if selecting {
+                    self.finish_selection();
+                }
+                *self.touch.borrow_mut() = TouchState::default();
+            }
+            TouchPhase::Cancel => {
+                *self.touch.borrow_mut() = TouchState::default();
+            }
+        }
+    }
+
+    /// Scrolls `n` lines (negative toward the scrollback), as the wheel does:
+    /// wheel reports while the program tracks the mouse, else the viewport.
+    fn touch_scroll(&self, n: isize, x: f32, y: f32) {
+        if self.tracking() {
+            let up = n < 0;
+            let button = if up { mouse::Button::Four } else { mouse::Button::Five };
+            let pos = Point::new(px(x), px(y));
+            let mods = Modifiers::default();
+            for _ in 0..n.unsigned_abs().min(10) {
+                self.report(mouse::Action::Press, Some(button), &mods, pos);
+            }
+            return;
+        }
+        self.scroll(ScrollViewport::Delta(n));
+    }
+
+    /// A long press starts a selection at its cell (a word), which the
+    /// fingers that follow extend.
+    fn long_press(&self, e: &PressEvent) {
+        self.sink.focus();
+        self.cx.emit(NexTerminalEvent::Press);
+        let (col, row) = self.cell_at(e.position);
+        let (gx, gy) = (e.position.x.0 as f64, e.position.y.0 as f64);
+        let mut selected = false;
+        {
+            let t = self.term();
+            let emu = t.emu.borrow();
+            let term = emu.terminal();
+            if let Ok(mut press) = GPress::new() {
+                let _ = press.set_position(gx, gy);
+                let _ = press.set_time(self.epoch.elapsed());
+                let _ = press.set_repeat_distance(20.0);
+                let _ = press.set_repeat_interval(Duration::from_secs(60));
+                // Twice: a double click, which selects the word.
+                for _ in 0..2 {
+                    let Ok(grid) = term.grid_ref(viewport(col, row)) else { break };
+                    if let Ok(Some(sel)) = press.apply(&mut self.gesture.borrow_mut(), term, grid) {
+                        let _ = term.set_selection(Some(&sel));
+                        selected = true;
+                    }
+                }
+            }
+        }
+        if selected {
+            self.drag.set(Some(DragKind::Select));
+            let mut st = self.touch.borrow_mut();
+            st.moved = true;
+            st.selecting = true;
+            self.selection_changed();
+        }
+    }
+
+    /// Extends the selection started by a long press to the cell at `(x, y)`
+    /// (view points).
+    fn select_drag_to(&self, x: f32, y: f32) {
+        let pos = Point::new(px(x), px(y));
+        let (col, row) = self.cell_at(pos);
+        let t = self.term();
+        {
+            let emu = t.emu.borrow();
+            let term = emu.terminal();
+            if let (Ok(grid), Ok(mut drag)) = (term.grid_ref(viewport(col, row)), DragEvent::new()) {
+                let _ = drag.set_position(x as f64, y as f64);
+                if let Ok(Some(sel)) = drag.apply(&mut self.gesture.borrow_mut(), term, grid, self.gesture_geometry()) {
+                    let _ = term.set_selection(Some(&sel));
+                }
+            }
+        }
+        invalidate(t.id, true);
+    }
+
+    /// Ends a selection drag: reports the selection (the app copies it).
+    fn finish_selection(&self) {
+        let (col, row) = {
+            let st = self.touch.borrow();
+            self.cell_at(Point::new(px(st.last_x), px(st.last_y)))
+        };
+        let t = self.term();
+        {
+            let emu = t.emu.borrow();
+            let term = emu.terminal();
+            if let Ok(mut release) = ReleaseEvent::new() {
+                let _ = release.apply(&mut self.gesture.borrow_mut(), term, term.grid_ref(viewport(col, row)).ok());
+            }
+        }
+        self.drag.set(None);
+        self.selection_changed();
+        let text = self.selection_text();
+        if !text.is_empty() {
+            self.cx.emit(NexTerminalEvent::Copy(text.into()));
+        }
+    }
+
     fn sink_changed(&self, text: &str) {
         *self.sink_latest.borrow_mut() = text.to_owned();
         // While composing, the text is the input method's until it ends.
@@ -811,7 +1012,17 @@ impl View_ {
             typed
         };
         if !typed.is_empty() {
-            self.send(typed.as_bytes());
+            match self.modifier.get_untracked().as_deref() {
+                Some("ctrl") => {
+                    self.send(&ctrl_bytes(&typed));
+                    self.cx.emit(NexTerminalEvent::ModifierUsed);
+                }
+                Some("alt") => {
+                    self.send(&alt_bytes(&typed));
+                    self.cx.emit(NexTerminalEvent::ModifierUsed);
+                }
+                _ => self.send(typed.as_bytes()),
+            }
         }
         // Keep the hidden input short.
         if text.len() > 256 {
@@ -835,6 +1046,44 @@ impl View_ {
             self.sink_changed(&text);
         }
     }
+}
+
+/// What Ctrl with typed `text` sends: control codes for letters and the
+/// punctuation below, as a terminal's Ctrl does.
+fn ctrl_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        let b = match c {
+            'a'..='z' => c as u8 - b'a' + 1,
+            'A'..='Z' => c as u8 - b'A' + 1,
+            ' ' | '@' | '2' => 0,
+            '[' | '3' => 0x1b,
+            '\\' | '4' => 0x1c,
+            ']' | '5' => 0x1d,
+            '^' | '6' => 0x1e,
+            '_' | '-' | '7' | '/' => 0x1f,
+            '?' | '8' => 0x7f,
+            other => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+                continue;
+            }
+        };
+        out.push(b);
+    }
+    out
+}
+
+/// What Alt with typed `text` sends: ESC before each character, as a
+/// terminal's Alt (Meta) does.
+fn alt_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() * 2);
+    for c in text.chars() {
+        out.push(0x1b);
+        let mut buf = [0u8; 4];
+        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+    }
+    out
 }
 
 /// A URL in `text` covering byte `at`.
@@ -953,6 +1202,7 @@ pub fn NexTerminal(props: NexTerminalProps, cx: Scope<NexTerminalEvent>) -> impl
     });
     let report_focus = computed(move || props.report_focus.get());
     let pane_drag_modifier = computed(move || props.pane_drag_modifier.get());
+    let modifier = computed(move || props.modifier.get());
 
     let v = View_ {
         pane: Rc::new(Cell::new(props.pane.get_untracked() as PaneId)),
@@ -974,6 +1224,9 @@ pub fn NexTerminal(props: NexTerminalProps, cx: Scope<NexTerminalEvent>) -> impl
         last_cell: Rc::new(Cell::new((u16::MAX, u16::MAX))),
         report_focus,
         pane_drag_modifier,
+        modifier,
+        touch: Rc::new(RefCell::new(TouchState::default())),
+        scroll_acc: Rc::new(Cell::new(0.0)),
         key_encoder: Rc::new(RefCell::new(gkey::Encoder::new().expect("key encoder"))),
         mouse_encoder: Rc::new(RefCell::new(mouse::Encoder::new().expect("mouse encoder"))),
         gesture: Rc::new(RefCell::new(Gesture::new().expect("selection gesture"))),
@@ -1347,6 +1600,7 @@ pub fn NexTerminal(props: NexTerminalProps, cx: Scope<NexTerminalEvent>) -> impl
     };
 
     let (down, mv, up, wh, ctx) = (v.clone(), v.clone(), v.clone(), v.clone(), v.clone());
+    let (touch_v, long_v) = (v.clone(), v.clone());
     let hover_cx = v.cx.clone();
     view()
         .overflow_hidden()
@@ -1358,6 +1612,8 @@ pub fn NexTerminal(props: NexTerminalProps, cx: Scope<NexTerminalEvent>) -> impl
         .bg(move || draw::hsla(theme.get().bg(), props.background_opacity.get().clamp(0.0, 1.0) as f32))
         .on_layout(on_layout)
         .on_press_down(move |e: &PressEvent| down.press_down(e))
+        .on_long_press(move |e: &PressEvent| long_v.long_press(e))
+        .on_touch(move |e: &TouchEvent| touch_v.touch(e))
         .on_mouse_move(move |e: &MouseEvent| mv.mouse_move(e))
         .on_mouse_enter({
             let cx = hover_cx.clone();

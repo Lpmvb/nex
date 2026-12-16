@@ -53,6 +53,7 @@ import { DiagnosticsWindow } from "./src/diagnostics/DiagnosticsWindow";
 import { loadCustomThemes } from "./src/state/customThemes";
 import { tabTitle } from "./src/workspace/titles";
 import { Onboarding } from "./src/onboarding/Onboarding";
+import { MobileApp } from "./src/mobile/MobileApp";
 
 function showPane(pane: number) {
   const where = tabOfPane(pane);
@@ -214,6 +215,8 @@ function Workspace() {
 }
 
 function App() {
+  // Phones and tablets: the mobile app of its own (src/mobile).
+  if (!platform.desktop) return <MobileApp />;
   let win: WindowRef | undefined;
   const settingsLoaded = loadSettings();
   void loadCustomThemes();

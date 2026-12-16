@@ -44,6 +44,19 @@ impl Nex {
         s.connect().await;
     }
 
+    /// Connects to the server `address` and `token` name (another machine's),
+    /// keeping them for reconnects. Replaces any connection there was.
+    pub async fn connect_remote(address: String, token: String) {
+        let s = store::store();
+        s.connect_remote(address, token).await;
+    }
+
+    /// Ends the connection and stops reconnecting.
+    pub fn disconnect() {
+        let s = store::store();
+        s.disconnect();
+    }
+
     /// The server's model: sessions, their tabs and layouts, and panes
     /// (`null` until connected). Changes whenever the server's does.
     pub fn model(_cx: &mut ModuleCx) -> Signal<JsonValue> {

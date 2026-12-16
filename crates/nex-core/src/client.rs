@@ -5,8 +5,8 @@ use std::io::{self, BufReader, BufWriter};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,8 @@ pub enum ClientEvent {
 #[derive(Clone)]
 pub struct Connection {
     tx: Sender<ClientMsg>,
+    /// Set by `close`: the writer thread ends and the socket closes with it.
+    shutdown: Arc<AtomicBool>,
     next_id: Arc<AtomicU64>,
     pub client_id: ClientId,
     pub info: ServerInfo,
@@ -59,10 +61,18 @@ impl Connection {
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "the server did not welcome this client")),
         };
         let (tx, rx) = channel::<ClientMsg>();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let writer_shutdown = shutdown.clone();
         thread::Builder::new().name("nex-client-out".into()).spawn(move || {
-            while let Ok(msg) = rx.recv() {
-                if write_frame(&mut writer, &msg).is_err() {
-                    break;
+            while !writer_shutdown.load(Ordering::SeqCst) {
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(msg) => {
+                        if write_frame(&mut writer, &msg).is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
                 }
             }
         })?;
@@ -81,7 +91,13 @@ impl Connection {
                 }
             }
         })?;
-        Ok(Connection { tx, next_id: Arc::new(AtomicU64::new(1)), client_id, info, address: address.into() })
+        Ok(Connection { tx, shutdown, next_id: Arc::new(AtomicU64::new(1)), client_id, info, address: address.into() })
+    }
+
+    /// Closes the connection: the reader thread reports it closed once the
+    /// server sees the socket go.
+    pub fn close(&self) {
+        self.shutdown.store(true, Ordering::SeqCst);
     }
 
     pub fn send(&self, msg: ClientMsg) -> bool {
@@ -107,6 +123,8 @@ pub enum Origin {
     /// A server inside this process, for when no `nexd` is available; it
     /// ends with the process.
     Embedded,
+    /// A server another machine runs, reached by its address and token.
+    Remote,
 }
 
 /// Where a `nexd` binary may be: `NEX_SERVER_BIN`, beside this program,

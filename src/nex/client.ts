@@ -78,8 +78,10 @@ export function onPaneEvent(l: Listener): () => void {
 
 let started = false;
 
-/** Connects to the Rex server (starting one when none runs). */
-export async function startRex(): Promise<void> {
+/** Connects to the Rex server (starting one when none runs). On the phone
+ * `connect` is false: the app wires the model, status and events, and
+ * `connectHost` connects to the server the person chose. */
+export async function startRex(connect = true): Promise<void> {
   if (started) return;
   started = true;
   modelSource.set(await Nex.model());
@@ -87,7 +89,7 @@ export async function startRex(): Promise<void> {
   await Nex.onEvent((e) => {
     for (const l of listeners) l(e as PaneEvent);
   });
-  await Nex.connect();
+  if (connect) await Nex.connect();
 }
 
 /** Keeps the current session valid: the most recently active one when
