@@ -17,6 +17,7 @@ import { status } from "../nex/client";
 import { activeHost, activeHostId, connectHost, hostById, hostsLoaded, loadHosts } from "./hosts";
 import { HostForm, HostsPage } from "./HostsPage";
 import { MobileSettings } from "./MobileSettings";
+import { PAGES } from "../settings/SettingsWindow";
 import { MobileSheet } from "./MobileSheet";
 import { MobileWorkspace } from "./MobileWorkspace";
 import { closeSheet, hostForm, mobileView, sheet } from "./ui";
@@ -111,7 +112,23 @@ export function MobileApp() {
       return true;
     }
     const view = mobileView();
-    if (view === "settings" || (view === "hosts" && activeHost())) {
+    if (view === "settings") {
+      // Settings walks back the way it came: a sub-page to its parent, a
+      // category to the list, the list to the workspace.
+      const page = settingsPage();
+      const parent = page === "terminal:font" ? "terminal" : page.startsWith("status:") ? "notifications" : PAGES.find((p) => p.id === page)?.parent ?? null;
+      if (parent) {
+        settingsPage.set(parent);
+        return true;
+      }
+      if (page && page !== "index" && page !== "general") {
+        settingsPage.set("index");
+        return true;
+      }
+      mobileView.set(activeHost() ? "workspace" : "hosts");
+      return true;
+    }
+    if (view === "hosts" && activeHost()) {
       mobileView.set("workspace");
       return true;
     }

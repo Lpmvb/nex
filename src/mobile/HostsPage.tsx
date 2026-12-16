@@ -203,7 +203,8 @@ export function HostForm() {
         <Text class="text-[16px] font-bold text-foreground flex-1 text-center">{editing ? "Edit Host" : "Add Host"}</Text>
         <Button variant="primary" size="md" label="Save" onPress={save} testID="host-save" />
       </View>
-      <Scroll class="flex-1" contentClass="px-4 py-4 gap-4">
+      <View class="flex-1" style={{ paddingBottom: "env(keyboard-inset-height)" }}>
+      <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="px-4 py-4 gap-4">
         <Field label="Connect link (optional)" value={link()} onChange={applyLink} placeholder="nex://token@192.168.1.20:7000" mono />
         <Field label="Name (optional)" value={name()} onChange={(v) => { name.set(v); }} placeholder="Mac mini" />
         <Field label="Address" value={address()} onChange={onAddress} placeholder="192.168.1.20:7000" mono testID="host-address" />
@@ -220,6 +221,7 @@ export function HostForm() {
           </View>
         </If>
       </Scroll>
+      </View>
     </View>
   );
 }
