@@ -42,6 +42,30 @@ pub fn write_endpoint(ep: &Endpoint) -> std::io::Result<()> {
     std::fs::rename(tmp, endpoint_file())
 }
 
+/// The token servers on this machine use, kept so a restarted server admits
+/// the clients (a phone, another computer) that connected to it before.
+pub fn token_file() -> PathBuf {
+    home().join("token")
+}
+
+pub fn read_token() -> Option<String> {
+    let text = std::fs::read_to_string(token_file()).ok()?;
+    let token = text.trim().to_owned();
+    if token.len() >= 16 { Some(token) } else { None }
+}
+
+pub fn write_token(token: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(home())?;
+    let tmp = home().join("token.tmp");
+    std::fs::write(&tmp, token)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(tmp, token_file())
+}
+
 pub fn remove_endpoint_if(pid: u32) {
     if read_endpoint().is_some_and(|e| e.pid == pid) {
         let _ = std::fs::remove_file(endpoint_file());

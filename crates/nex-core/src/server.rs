@@ -1179,7 +1179,21 @@ pub fn start(config: ServerConfig) -> io::Result<ServerHandle> {
     allow_many_files();
     let listener = TcpListener::bind(&config.listen)?;
     let address = listener.local_addr()?.to_string();
-    let token = config.token.clone().unwrap_or_else(random_token);
+    // The token a server here used before is kept: clients that saved it (a
+    // phone among them) connect again after a restart.
+    let token = match config.token.clone() {
+        Some(token) => token,
+        None => match crate::paths::read_token() {
+            Some(token) => token,
+            None => {
+                let token = random_token();
+                if let Err(e) = crate::paths::write_token(&token) {
+                    log::warn!("could not keep the server's token: {e}");
+                }
+                token
+            }
+        },
+    };
     let host_name = std::env::var("COMPUTERNAME")
         .or_else(|_| std::env::var("HOSTNAME"))
         .unwrap_or_else(|_| "localhost".into());

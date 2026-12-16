@@ -57,6 +57,31 @@ Nex then updates itself.
 See and change all of them in Settings → Shortcuts, where you can also choose the [Omarchy](https://omarchy.org) keymap
 (the default on Linux).
 
+## Android
+
+An Android build is a client of a remote Nex server: sessions and programs run in `nexd` on a computer, and the phone
+shows them with touch interaction (a hosts list, sessions, tabs, panes, the terminal with scroll and selection, a key
+bar over the keyboard, the command palette and settings).
+
+On the computer, start a server other devices can reach (its address and token are written to `server.json` and
+`token` in `NEX_HOME`, or the default data directory):
+
+```sh
+cargo build --release --manifest-path crates/nexd/Cargo.toml
+./crates/nexd/target/release/nexd --listen 0.0.0.0:7000
+```
+
+Build the APK (needs `nsh` 0.10, the Android SDK and NDK, a JDK for `apksigner`, and Zig 0.17 for libghostty-vt's
+Android targets, which `vendor/ghostty-vt-sys` adds):
+
+```sh
+ZIG=/path/to/zig JAVA_HOME=/path/to/jdk nsh package App.tsx --target android --abi arm64-v8a
+adb install -r .nsh/out/Nex.apk
+```
+
+In the app, **Add Host** and enter the server's address (`192.168.1.20:7000`) and token, or paste a connect link
+`nex://<token>@<address>`.
+
 ## Privacy
 
 Nex counts, anonymously, which of its screens are opened and a few actions such as splitting a pane, with its version and

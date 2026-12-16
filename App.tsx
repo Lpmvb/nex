@@ -215,8 +215,8 @@ function Workspace() {
 }
 
 function App() {
-  // Phones and tablets: the mobile app of its own (src/mobile).
-  if (!platform.desktop) return <MobileApp />;
+  // Android: the phone app of its own (src/mobile).
+  if (platform.os === "android") return <MobileApp />;
   let win: WindowRef | undefined;
   const settingsLoaded = loadSettings();
   void loadCustomThemes();

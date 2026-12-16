@@ -15,6 +15,8 @@ src/settings/           the Settings window and its pages, the theme editor
 src/onboarding/         first-run onboarding
 src/diagnostics/        the Diagnostics window (Developer mode): the terminal traffic trace
 ext/nex-native/         the app's Rust (nshm): the connection, NexTerminal (the libghostty terminal view), stats
+src/mobile/             the Android app: hosts, workspace, key bar, sheets, settings
+vendor/                 ghostty-vt and ghostty-vt-sys with Android Zig targets
 crates/nex-core/        protocol, libghostty emulator wrapper, split layouts, the session server, the client
 crates/nexd/            the session server as its own process
 website/                the website, and the address the installers are served from
@@ -63,6 +65,22 @@ On Windows, Nex runs shells through the current ConPTY (Microsoft's `conpty.dll`
 Windows ships, which mangles a prompt's OSC 133 marks (Nushell then scrolls the screen a line per key typed).
 `scripts/fetch-conpty.sh <dir>` puts it beside a program: the release does it for `Nex.exe`; do it once for the
 development host (`.nsh/rust/target/debug`) and beside `nexd.exe` when you install it.
+
+## Android
+
+The Android app (`src/mobile`, chosen when `platform.os === "android"`) is a client of a remote `nexd`: `nex-native`
+connects to an address and token instead of a local server, and the phone UI follows Rex for iOS (hosts, sessions,
+tabs, one pane at a time with a pane switcher, touch scroll and selection, the key bar, sheets, settings).
+
+Builds need `nsh` 0.10, the Android SDK/NDK, a JDK (`JAVA_HOME` for `apksigner`) and Zig 0.17 (`ZIG`), and only the
+arm64 ABI unless the other Rust targets are installed:
+
+```sh
+ZIG=... JAVA_HOME=... nsh package App.tsx --target android --abi arm64-v8a
+```
+
+`crates/nexd` keeps its token in `NEX_HOME/token` (and `server.json`), so a phone's saved host reconnects after the
+server restarts.
 
 ## Releases
 

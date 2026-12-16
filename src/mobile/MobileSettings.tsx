@@ -5,10 +5,10 @@
 import { Scroll, Text, View } from "nsh";
 import { Nex } from "nex-native";
 import { status as connStatus } from "../nex/client";
+import { setSetting, settings, type CloseConfirm } from "../state/settings";
 import { settingsPage } from "../state/ui";
-import { Button, Card, Icon, IconButton, Section, color, type IconName } from "../ui";
+import { Button, Card, Icon, IconButton, PopupSelect, Row, Section, Segmented, Switch, color, type IconName } from "../ui";
 import { PAGES } from "../settings/SettingsWindow";
-import { InterfacePage } from "../settings/InterfacePages";
 import { ThemesPage } from "../settings/ThemesPage";
 import { AdvancedFontPage, TerminalPage } from "../settings/TerminalPage";
 import { NotificationsPage, StatusPage } from "../settings/NotificationsPages";
@@ -164,11 +164,67 @@ function AboutPage() {
   );
 }
 
+/** The desktop's Interface page, without the settings the phone does not
+ * have: the toolbar layout, panes' headers and fade, Interface style. */
+function MobileInterfacePage() {
+  const s = settings;
+  return (
+    <View class="gap-4">
+      <Section title="Appearance">
+        <Card>
+          <Row
+            first
+            label="Color scheme"
+            control={
+              <Segmented
+                label="Color scheme"
+                testID="scheme"
+                value={s().colorScheme}
+                options={[
+                  { value: "auto" as const, label: "Auto" },
+                  { value: "light" as const, label: "Light" },
+                  { value: "dark" as const, label: "Dark" },
+                ]}
+                onChange={(v) => setSetting("colorScheme", v)}
+              />
+            }
+          />
+          <Row
+            label="Tint with theme"
+            description="Match terminal colors or use standard app colors."
+            control={<Switch label="Tint with theme" checked={s().tintWithTheme} onChange={(v) => setSetting("tintWithTheme", v)} />}
+          />
+        </Card>
+      </Section>
+      <Section title="Closing" footnote="Programs keep running on the server; closing a pane, tab or session ends its programs.">
+        <Card>
+          <Row
+            first
+            label="Ask before closing"
+            control={
+              <PopupSelect
+                label="Ask before closing"
+                value={s().closeConfirm}
+                options={[
+                  { value: "always" as CloseConfirm, label: "Always" },
+                  { value: "ifRunning" as CloseConfirm, label: "If a program is running" },
+                  { value: "never" as CloseConfirm, label: "Never" },
+                ]}
+                onChange={(v) => setSetting("closeConfirm", v)}
+              />
+            }
+          />
+        </Card>
+      </Section>
+    </View>
+  );
+}
+
 function Page() {
   const page = () => settingsPage();
   return (
     <>
-      {page() === "interface" ? <InterfacePage /> : null}
+      {page() === "interface" ? <MobileInterfacePage /> : null}
       {page() === "themes" ? <ThemesPage /> : null}
       {page() === "terminal" ? <TerminalPage /> : null}
       {page() === "terminal:font" ? <AdvancedFontPage /> : null}
