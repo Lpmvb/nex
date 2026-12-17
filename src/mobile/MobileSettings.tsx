@@ -2,17 +2,19 @@
 // own page in a phone column (the controls in them already open sheets on
 // mobile), plus the phone's Hosts and About pages.
 
-import { Scroll, Text, View } from "nsh";
+import { computed, Scroll, Text, View } from "nsh";
 import { Nex } from "nex-native";
 import { status as connStatus } from "../nex/client";
 import { setSetting, settings, type CloseConfirm } from "../state/settings";
-import { settingsPage } from "../state/ui";
+import { diagnosticsOpen, settingsPage } from "../state/ui";
+import { showToast } from "../state/toasts";
 import { Button, Card, Icon, IconButton, PopupSelect, Row, Section, Segmented, Switch, color, type IconName } from "../ui";
 import { PAGES } from "../settings/SettingsWindow";
-import { ThemesPage } from "../settings/ThemesPage";
 import { AdvancedFontPage, TerminalPage } from "../settings/TerminalPage";
 import { NotificationsPage, StatusPage } from "../settings/NotificationsPages";
 import { activeHost, connectHost, disconnectHost, hostLabel, hosts, removeHost } from "./hosts";
+import { KEY_CATALOG, barKeyLabel, barKeys } from "./key-catalog";
+import { MobileThemesPage } from "./MobileThemesPage";
 import { hostForm, mobileView } from "./ui";
 
 interface Category {
@@ -26,8 +28,10 @@ const CATEGORIES: Category[] = [
   { id: "interface", title: "Interface", detail: "Color scheme, tint with theme, animation", icon: "window" },
   { id: "themes", title: "Themes", detail: "Terminal colors for light and dark", icon: "palette" },
   { id: "terminal", title: "Terminal", detail: "Font, size, cursor, colors, selection", icon: "terminal" },
+  { id: "keyboard", title: "Keyboard", detail: "Key bar keys, symbols, joystick, haptics", icon: "keyboard" },
   { id: "notifications", title: "Notifications", detail: "Activity, sounds and system notifications", icon: "bell" },
   { id: "hosts", title: "Hosts", detail: "Nex servers this device connects to", icon: "server" },
+  { id: "developer", title: "Developer", detail: "Developer mode and Diagnostics", icon: "hammer" },
   { id: "about", title: "About", detail: "Version and the connected server", icon: "info" },
 ];
 
@@ -220,17 +224,137 @@ function MobileInterfacePage() {
   );
 }
 
+/** Settings ▸ Keyboard: the key bar's look, its haptics, and the keys it
+ * shows in the order they show (the phone's answer to Rex's Key Bar Layout). */
+function MobileKeyboardPage() {
+  const s = settings;
+  const ids = computed(() => barKeys(s().keyBarKeys).map((k) => k.id));
+  const write = (list: string[]) => setSetting("keyBarKeys", list);
+  const enabled = computed(() => ids().map((id) => KEY_CATALOG.find((k) => k.id === id)!).filter(Boolean));
+  const rest = computed(() => KEY_CATALOG.filter((k) => !ids().includes(k.id)));
+  const rows = computed(() => [...enabled(), ...rest()]);
+  const toggleKey = (id: string, on: boolean) => {
+    const list = ids().slice();
+    if (on) {
+      if (!list.includes(id)) list.push(id);
+    } else {
+      const next = list.filter((x) => x !== id);
+      if (next.length === 0) {
+        showToast({ kind: "info", title: "The key bar keeps at least one key" });
+        return;
+      }
+      write(next);
+      return;
+    }
+    write(list);
+  };
+  const move = (id: string, delta: number) => {
+    const list = ids().slice();
+    const i = list.indexOf(id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= list.length) return;
+    list[i] = list[j];
+    list[j] = id;
+    write(list);
+  };
+  return (
+    <View class="gap-4" testID="page-keyboard">
+      <Section title="Key Bar">
+        <Card>
+          <Row
+            first
+            label="Use symbols"
+            description="Show ⌃ ⌥ ⇥ instead of Ctrl, Alt, Tab."
+            control={<Switch label="Use symbols" checked={s().keyBarSymbols} onChange={(v) => setSetting("keyBarSymbols", v)} />}
+          />
+          <Row
+            label="Arrow joystick"
+            description="Drag one control to send the arrows, instead of four keys."
+            control={<Switch label="Arrow joystick" checked={s().keyBarJoystick} onChange={(v) => setSetting("keyBarJoystick", v)} />}
+          />
+          <Row
+            label="Haptic feedback"
+            description="Feel a light tap on each key bar press."
+            control={<Switch label="Haptic feedback" checked={s().keyBarHaptics} onChange={(v) => setSetting("keyBarHaptics", v)} />}
+          />
+        </Card>
+      </Section>
+      <Section title="Keys" subtitle="The keys the bar shows, in its order. Turn one off to hide it, or move it with the arrows.">
+        <Card>
+          <Each of={rows()} key={(k: any) => k.id}>
+            {(k: any, i: any) => {
+              const on = () => ids().includes(k().id);
+              const pos = () => ids().indexOf(k().id);
+              return (
+                <View class="flex-row items-center gap-1.5 px-3 py-2" testID={`keybar-key-${k().id}`}>
+                  <Text class="flex-1 text-[14px] text-foreground">
+                    {k().label}
+                    <If when={!!k().symbol && k().symbol !== k().label}>
+                      <Text class="text-fg-muted">{`  ${k().symbol}`}</Text>
+                    </If>
+                  </Text>
+                  <IconButton icon="arrowUp" label="Move up" disabled={!on() || pos() <= 0} onPress={() => move(k().id, -1)} />
+                  <IconButton icon="arrowDown" label="Move down" disabled={!on() || pos() >= ids().length - 1} onPress={() => move(k().id, 1)} />
+                  <Switch label={k().label} checked={on()} onChange={(v) => toggleKey(k().id, v)} />
+                </View>
+              );
+            }}
+          </Each>
+        </Card>
+      </Section>
+      <View class="px-1">
+        <Button variant="secondary" size="lg" label="Reset Key Bar" onPress={() => write([])} testID="keybar-reset" />
+      </View>
+      <Text class="text-[12px] text-fg-muted px-1">
+        Ctrl and Alt latch for the next key, whether it comes from the keyboard or the bar. With the arrow joystick on, the four arrow keys fold into one control.
+      </Text>
+    </View>
+  );
+}
+
+/** Settings ▸ Developer: the switch, then Diagnostics while it is on. */
+function MobileDeveloperPage() {
+  const on = () => settings().developerMode;
+  return (
+    <View class="gap-4" testID="page-developer">
+      <Section title="Developer Mode" footnote="Enables Diagnostics: the client's terminal traffic trace.">
+        <Card>
+          <Row
+            first
+            label="Developer mode"
+            control={<Switch label="Developer mode" checked={on()} onChange={(v) => setSetting("developerMode", v)} />}
+          />
+        </Card>
+      </Section>
+      <If when={on()}>
+        <Section title="Diagnostics">
+          <Card>
+            <Row
+              first
+              label="Network trace"
+              description="Messages, requests, round trips and throughput."
+              control={<Button label="Open" onPress={() => mobileView.set("diagnostics")} testID="open-diagnostics" />}
+            />
+          </Card>
+        </Section>
+      </If>
+    </View>
+  );
+}
+
 function Page() {
   const page = () => settingsPage();
   return (
     <>
       {page() === "interface" ? <MobileInterfacePage /> : null}
-      {page() === "themes" ? <ThemesPage /> : null}
+      {page() === "themes" ? <MobileThemesPage /> : null}
       {page() === "terminal" ? <TerminalPage /> : null}
       {page() === "terminal:font" ? <AdvancedFontPage /> : null}
+      {page() === "keyboard" ? <MobileKeyboardPage /> : null}
       {page() === "notifications" ? <NotificationsPage /> : null}
       {page().startsWith("status:") ? <StatusPage kind={page().slice(7) as any} /> : null}
       {page() === "hosts" ? <HostsSettings /> : null}
+      {page() === "developer" ? <MobileDeveloperPage /> : null}
       {page() === "about" ? <AboutPage /> : null}
     </>
   );

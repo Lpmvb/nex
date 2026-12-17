@@ -2,20 +2,21 @@
 // a computer), with Rex for iOS's interaction: a hosts list, a session
 // list, tabs, a full-screen terminal and a key bar over the keyboard.
 
-import { effect, untracked, View } from "nsh";
+import { cleanup, effect, untracked, UrlScheme, View } from "nsh";
 import { BackHandler } from "nsh/mobile";
 import { applyAppearance } from "../state/appearance";
 import { loadCustomThemes } from "../state/customThemes";
 import { startNotifications } from "../state/notify";
 import { loadSettings } from "../state/settings";
-import { overlay, settingsOpen, settingsPage } from "../state/ui";
+import { diagnosticsOpen, overlay, settingsOpen, settingsPage } from "../state/ui";
 import { tabOfPane } from "../nex/client";
 import * as A from "../nex/actions";
 import { ConfirmClose, Toasts } from "../overlays/Notices";
 import { startRex, currentSessionId } from "../nex/client";
 import { status } from "../nex/client";
-import { activeHost, activeHostId, connectHost, hostById, hostsLoaded, loadHosts } from "./hosts";
+import { activeHost, activeHostId, connectHost, hostById, hostsLoaded, loadHosts, parseConnectLink } from "./hosts";
 import { HostForm, HostsPage } from "./HostsPage";
+import { MobileDiagnostics } from "./MobileDiagnostics";
 import { MobileSettings } from "./MobileSettings";
 import { PAGES } from "../settings/SettingsWindow";
 import { MobileSheet } from "./MobileSheet";
@@ -77,6 +78,26 @@ export function MobileApp() {
     });
   });
 
+  // A nex:// link handed to the app (a tap on a shared connect link, or a
+  // QR code's contents scanned by the camera app) opens the Add Host form
+  // with its address and token filled in; the person confirms with Save.
+  cleanup(
+    UrlScheme.on("open", (open) => {
+      const parsed = parseConnectLink(open.url);
+      if (!parsed) return;
+      hostForm.set({ id: null, link: open.url });
+    }),
+  );
+
+  // Diagnostics opened from a command (or Settings): the phone's own page.
+  effect(() => {
+    if (!diagnosticsOpen()) return;
+    untracked(() => {
+      diagnosticsOpen.set(false);
+      mobileView.set("diagnostics");
+    });
+  });
+
   // Commands open Settings through the desktop's signals: on the phone they
   // open its own Settings screen instead.
   effect(() => {
@@ -128,6 +149,10 @@ export function MobileApp() {
       mobileView.set(activeHost() ? "workspace" : "hosts");
       return true;
     }
+    if (view === "diagnostics") {
+      mobileView.set("workspace");
+      return true;
+    }
     if (view === "hosts" && activeHost()) {
       mobileView.set("workspace");
       return true;
@@ -138,8 +163,12 @@ export function MobileApp() {
   return (
     <View class="flex-1 bg-chrome" style={{ paddingTop: "env(safe-area-inset-top)" }} testID="mobile-app">
       <If when={mobileView() === "settings"} else={
-        <If when={mobileView() === "hosts" || !activeHost()} else={<MobileWorkspace />}>
-          <HostsPage />
+        <If when={mobileView() === "diagnostics"} else={
+          <If when={mobileView() === "hosts" || !activeHost()} else={<MobileWorkspace />}>
+            <HostsPage />
+          </If>
+        }>
+          <MobileDiagnostics />
         </If>
       }>
         <MobileSettings />

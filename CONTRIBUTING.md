@@ -70,7 +70,12 @@ development host (`.nsh/rust/target/debug`) and beside `nexd.exe` when you insta
 
 The Android app (`src/mobile`, chosen when `platform.os === "android"`) is a client of a remote `nexd`: `nex-native`
 connects to an address and token instead of a local server, and the phone UI follows Rex for iOS (hosts, sessions,
-tabs, one pane at a time with a pane switcher, touch scroll and selection, the key bar, sheets, settings).
+tabs, one pane at a time with a pane switcher, touch scroll and selection, the key bar, sheets, settings). The key
+bar's keys live in `src/mobile/key-catalog.ts` and are arranged in Settings ▸ Keyboard; `src/mobile/sheets-extra.tsx`
+holds the directory browser, the composer and a theme's actions; `MobileThemesPage.tsx` and `MobileDiagnostics.tsx`
+are the phone's Themes and Diagnostics; `nsh.json`'s `"schemes": ["nex"]` makes `nex://<token>@<host>:<port>` links
+open the Add Host form. System notifications (`src/state/notify.ts`) name each notification `nex:pane:<id>:<kind>` so
+a press opens its pane.
 
 Builds need `nsh` 0.10, the Android SDK/NDK, a JDK (`JAVA_HOME` for `apksigner`) and Zig 0.17 (`ZIG`), and only the
 arm64 ABI unless the other Rust targets are installed:

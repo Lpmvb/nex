@@ -3,7 +3,7 @@
 // palette. Each rises from the bottom over a scrim; the back button and a
 // press outside close it.
 
-import { Clipboard, computed, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, computed, Keyboard, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import * as A from "../nex/actions";
 import { currentSession, currentSessionId, currentTab, focusedPaneId, paneInfo, sessions, status as connStatus, tabOfPane } from "../nex/client";
@@ -17,67 +17,10 @@ import { showToast } from "../state/toasts";
 import { terminalRef } from "../state/ui";
 import { Dialog, Icon, IconButton, StatusDot, color, type IconName } from "../ui";
 import { paneTitle, tabActivity, tabTitle } from "../workspace/titles";
-import { disconnectHost, hostLabel, activeHost } from "./hosts";
-import { closeSheet, mobileView, openSettings, sheet } from "./ui";
-
-function SheetShell(props: { title: string; children?: any; testID?: string; height?: string }) {
-  return (
-    <View class="absolute inset-0" style={{ zIndex: 20 }} testID={props.testID}>
-      <View class="absolute inset-0" style={{ backgroundColor: color("scrim") }} onPress={closeSheet} />
-      <View
-        class="absolute left-0 right-0 bottom-0 bg-panel rounded-t-[16px] border-t border-panel-border overflow-hidden"
-        style={{ height: (props.height === "auto" ? undefined : (props.height ?? "70%")) as any, paddingBottom: "env(safe-area-inset-bottom)" }}
-      >
-        <View class="flex-row items-center h-[48px] px-2 border-b border-panel-separator">
-          <View class="w-[40px]" />
-          <Text class="flex-1 text-center text-[15px] font-bold text-foreground">{props.title}</Text>
-          <IconButton icon="close" variant="toolbar" label="Close" onPress={closeSheet} />
-        </View>
-        {props.children}
-      </View>
-    </View>
-  );
-}
-
-function SheetRow(props: {
-  icon?: IconName;
-  label: string;
-  detail?: string;
-  selected?: boolean;
-  danger?: boolean;
-  activity?: any;
-  onPress: () => void;
-  onTrailing?: () => void;
-  trailingIcon?: IconName;
-  trailingLabel?: string;
-  testID?: string;
-}) {
-  return (
-    <View
-      testID={props.testID}
-      class="flex-row items-center gap-3 px-4 min-h-[48px] py-2"
-      onPress={props.onPress}
-      activeStyle={{ backgroundColor: color("panel-hover") }}
-      role="button"
-      accessibilityLabel={props.label}
-    >
-      {props.icon ? <Icon name={props.icon} size={16} tone={props.danger ? "status-error" : "toolbar-icon"} /> : null}
-      {props.activity && props.activity !== "Idle" ? <StatusDot activity={props.activity} size={8} /> : null}
-      <View class="flex-1 gap-0.5">
-        <Text class={`text-[15px] truncate ${props.danger ? "text-destructive" : "text-foreground"}`}>{props.label}</Text>
-        {props.detail ? <Text class="text-[12px] text-fg-muted truncate">{props.detail}</Text> : null}
-      </View>
-      {props.selected ? <Icon name="check" size={15} tone="link" /> : null}
-      {props.onTrailing ? (
-        <IconButton icon={props.trailingIcon ?? "dots"} variant="toolbar" label={props.trailingLabel ?? "More"} onPress={props.onTrailing} />
-      ) : null}
-    </View>
-  );
-}
-
-function Separator() {
-  return <View class="h-px bg-panel-separator mx-4" />;
-}
+import { activeHost, activeHostId, connectHost, disconnectHost, hostLabel, hosts } from "./hosts";
+import { closeSheet, hostForm, mobileView, openSettings, sheet } from "./ui";
+import { Separator, SheetRow, SheetShell } from "./sheet-parts";
+import { ComposerSheet, DirSheet, ThemeActionsSheet } from "./sheets-extra";
 
 /** A session's busiest activity, for its row in the sessions sheet. */
 function sessionActivity(session: { tabs: any[] }): any {
@@ -108,6 +51,54 @@ function SessionsSheet() {
   };
   return (
     <SheetShell title="Sessions" testID="sessions-sheet">
+      <View class="pt-2.5 gap-1">
+        <Text class="px-4 text-[11px] text-fg-muted">Hosts</Text>
+        <Scroll horizontal scrollbar={false} class="px-3" contentClass="flex-row items-center gap-1.5 pb-0.5" testID="sessions-hosts">
+          <Each of={hosts()} key={(h: any) => h.id}>
+            {(h: any) => {
+              const isActive = () => activeHostId() === h().id;
+              const connecting = () => isActive() && connStatus().state === "connecting";
+              const live = () => isActive() && connStatus().state === "connected";
+              return (
+                <View
+                  testID={`sessions-host-${h().id}`}
+                  class={`flex-row items-center gap-1.5 h-[30px] px-2.5 rounded-full border shrink-0 ${isActive() ? "bg-tab border-tab-border" : "border-panel-border"}`}
+                  onPress={() => {
+                    if (isActive()) return;
+                    closeSheet();
+                    void connectHost(h().id).then(() => {
+                      if (connStatus().state === "connected") mobileView.set("workspace");
+                    });
+                  }}
+                  activeStyle={{ opacity: 0.7 }}
+                  role="button"
+                  accessibilityLabel={`Connect to ${hostLabel(h())}`}
+                >
+                  <View
+                    class="w-[7px] h-[7px] rounded-full"
+                    style={{ backgroundColor: color(live() ? "status-done" : connecting() ? "status-working" : isActive() ? "status-error" : "fg-placeholder") }}
+                  />
+                  <Text class={`text-[12px] ${isActive() ? "font-semibold text-foreground" : "text-fg-secondary"}`}>{hostLabel(h())}</Text>
+                </View>
+              );
+            }}
+          </Each>
+          <View
+            testID="sessions-add-host"
+            class="flex-row items-center gap-1 h-[30px] px-2.5 rounded-full border border-panel-border shrink-0"
+            onPress={() => {
+              closeSheet();
+              hostForm.set({ id: null });
+            }}
+            activeStyle={{ opacity: 0.7 }}
+            role="button"
+            accessibilityLabel="Add Host"
+          >
+            <Icon name="plus" size={12} tone="toolbar-icon" />
+            <Text class="text-[12px] text-fg-secondary">Add Host</Text>
+          </View>
+        </Scroll>
+      </View>
       <View class="px-3 pt-2 pb-1">
         <Input
           value={q()}
@@ -187,8 +178,8 @@ function PaneSheet() {
 }
 
 function TabActionsSheet(props: { tab: number }) {
-  const tab = () => currentTab()?.id === props.tab ? currentTab() : tabOfPane(focusedPaneId() ?? 0)?.tab;
-  const findTab = () => currentSession()?.tabs.find((t) => t.id === props.tab);
+  const tabId = props.tab;
+  const findTab = () => currentSession()?.tabs.find((t) => t.id === tabId);
   const t = () => findTab();
   return (
     <SheetShell title={t() ? tabTitle(t()!) : "Tab"} testID="tab-actions-sheet">
@@ -196,7 +187,7 @@ function TabActionsSheet(props: { tab: number }) {
         <SheetRow
           icon="pencil"
           label="Rename Tab…"
-          onPress={() => sheet.set({ kind: "rename", target: "tab", id: props.tab, value: t()?.name ?? tabTitle(t()!) })}
+          onPress={() => sheet.set({ kind: "rename", target: "tab", id: tabId, value: t()?.name ?? tabTitle(t()!) })}
         />
         <SheetRow
           icon="bellOff"
@@ -207,18 +198,19 @@ function TabActionsSheet(props: { tab: number }) {
             closeSheet();
           }}
         />
-        <SheetRow icon="arrowLeft" label="Move Tab Backward" onPress={() => { void A.moveTab(props.tab, Math.max(0, (currentSession()?.tabs.findIndex((x) => x.id === props.tab) ?? 0) - 1)); closeSheet(); }} />
-        <SheetRow icon="arrowRight" label="Move Tab Forward" onPress={() => { void A.moveTab(props.tab, Math.min((currentSession()?.tabs.length ?? 2) - 1, (currentSession()?.tabs.findIndex((x) => x.id === props.tab) ?? 0) + 1)); closeSheet(); }} />
+        <SheetRow icon="arrowLeft" label="Move Tab Backward" onPress={() => { void A.moveTab(tabId, Math.max(0, (currentSession()?.tabs.findIndex((x) => x.id === tabId) ?? 0) - 1)); closeSheet(); }} />
+        <SheetRow icon="arrowRight" label="Move Tab Forward" onPress={() => { void A.moveTab(tabId, Math.min((currentSession()?.tabs.length ?? 2) - 1, (currentSession()?.tabs.findIndex((x) => x.id === tabId) ?? 0) + 1)); closeSheet(); }} />
         <Separator />
-        <SheetRow icon="close" danger label="Close Tab" onPress={() => { closeSheet(); void A.closeTab(props.tab); }} />
+        <SheetRow icon="close" danger label="Close Tab" onPress={() => { closeSheet(); void A.closeTab(tabId); }} />
       </Scroll>
     </SheetShell>
   );
 }
 
 function PaneActionsSheet(props: { pane: number }) {
-  const info = () => paneInfo(props.pane);
-  const ref = () => terminalRef(props.pane);
+  const pane = props.pane;
+  const info = () => paneInfo(pane);
+  const ref = () => terminalRef(pane);
   const multi = () => {
     const tab = currentTab();
     return !!tab && layoutPanes(tab.layout).length > 1;
@@ -245,29 +237,30 @@ function PaneActionsSheet(props: { pane: number }) {
         <SheetRow icon="copyPlus" label="Paste" onPress={() => void paste()} />
         <SheetRow icon="layers" label="Select All" onPress={() => { ref()?.selectAll(); closeSheet(); }} />
         <Separator />
-        <SheetRow icon="splitRight" label="Split Right" onPress={() => { closeSheet(); void A.split(props.pane, "Right"); }} />
-        <SheetRow icon="splitDown" label="Split Down" onPress={() => { closeSheet(); void A.split(props.pane, "Down"); }} />
-        <SheetRow icon="zoom" label="Zoom Pane" onPress={() => { closeSheet(); void A.zoom(props.pane); }} />
-        <SheetRow icon="pencil" label="Rename Pane…" onPress={() => sheet.set({ kind: "rename", target: "pane", id: props.pane, value: info()?.name ?? paneTitle(info()) })} />
-        <SheetRow icon="clear" label="Clear Terminal" onPress={() => { closeSheet(); void A.clearScrollback(props.pane, true); }} />
+        <SheetRow icon="splitRight" label="Split Right" onPress={() => { closeSheet(); void A.split(pane, "Right"); }} />
+        <SheetRow icon="splitDown" label="Split Down" onPress={() => { closeSheet(); void A.split(pane, "Down"); }} />
+        <SheetRow icon="zoom" label="Zoom Pane" onPress={() => { closeSheet(); void A.zoom(pane); }} />
+        <SheetRow icon="pencil" label="Rename Pane…" onPress={() => sheet.set({ kind: "rename", target: "pane", id: pane, value: info()?.name ?? paneTitle(info()) })} />
+        <SheetRow icon="clear" label="Clear Terminal" onPress={() => { closeSheet(); void A.clearScrollback(pane, true); }} />
         <Separator />
-        <SheetRow icon="close" danger label="Close Pane" onPress={() => { closeSheet(); void A.closePane(props.pane); }} />
+        <SheetRow icon="close" danger label="Close Pane" onPress={() => { closeSheet(); void A.closePane(pane); }} />
       </Scroll>
     </SheetShell>
   );
 }
 
 function SessionActionsSheet(props: { session: number }) {
-  const s = () => sessions().find((x) => x.id === props.session);
+  const sessionId = props.session;
+  const s = () => sessions().find((x) => x.id === sessionId);
   return (
     <SheetShell title={s()?.name ?? "Session"} testID="session-actions-sheet">
       <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="py-1">
-        <SheetRow icon="pencil" label="Rename Session…" onPress={() => sheet.set({ kind: "rename", target: "session", id: props.session, value: s()?.name ?? "" })} />
+        <SheetRow icon="pencil" label="Rename Session…" onPress={() => sheet.set({ kind: "rename", target: "session", id: sessionId, value: s()?.name ?? "" })} />
         <SheetRow
           icon="stack"
           label="Show Session"
           onPress={() => {
-            currentSessionId.set(props.session);
+            currentSessionId.set(sessionId);
             closeSheet();
           }}
         />
@@ -278,7 +271,7 @@ function SessionActionsSheet(props: { session: number }) {
           label="Close Session"
           onPress={() => {
             closeSheet();
-            void A.closeSession(props.session);
+            void A.closeSession(sessionId);
           }}
         />
       </Scroll>
@@ -295,6 +288,9 @@ function WorkspaceMenu() {
         <SheetRow icon="stack" label="Sessions…" onPress={() => sheet.set({ kind: "sessions" })} />
         <SheetRow icon="layers" label="Panes…" onPress={() => sheet.set({ kind: "pane" })} />
         <SheetRow icon="stackPlus" label="New Session" onPress={() => { closeSheet(); void A.newSession(); }} />
+        <If when={focusedPaneId() != null}>
+          <SheetRow icon="pencil" label="Compose Input…" onPress={() => sheet.set({ kind: "composer", pane: focusedPaneId()! })} />
+        </If>
         <Separator />
         <SheetRow icon="server" label="Hosts…" detail={activeHost()?.address} onPress={() => { closeSheet(); mobileView.set("hosts"); }} />
         <SheetRow icon="gear" label="Settings…" onPress={() => { closeSheet(); openSettings(); }} />
@@ -381,12 +377,13 @@ function ThemeSheet() {
 }
 
 function MoveToTabSheet(props: { pane: number }) {
+  const pane = props.pane;
   const session = currentSession;
-  const here = tabOfPane(props.pane)?.tab.id;
+  const here = tabOfPane(pane)?.tab.id;
   const tabs = computed(() => (session()?.tabs ?? []).filter((t) => t.id !== here));
   const move = (tab: number | null) => {
     closeSheet();
-    void A.movePaneToTab(props.pane, tab);
+    void A.movePaneToTab(pane, tab);
   };
   return (
     <SheetShell title="Move Pane to Tab" testID="move-to-tab-sheet">
@@ -414,19 +411,46 @@ const DESKTOP_ONLY = new Set([
   "app.defaultShell",
   "app.dismissNotice",
   "tab.newWithShell",
-  "pane.goToDirectory",
-  "pane.insertPath",
-  "pane.moveToTab",
-  "app.diagnostics",
 ]);
+
+interface PaletteItem {
+  id: string;
+  title: string;
+  group: string;
+  keywords?: string;
+  run: () => void;
+}
+
+/** What only the phone has: the composer, the keyboard's buttons and the
+ * hosts page. */
+const PHONE_COMMANDS: PaletteItem[] = [
+  {
+    id: "phone.compose",
+    title: "Compose Input…",
+    group: "Pane",
+    keywords: "compose message paste long",
+    run: () => {
+      const p = focusedPaneId();
+      if (p != null) sheet.set({ kind: "composer", pane: p });
+    },
+  },
+  { id: "phone.keyboardShow", title: "Show Keyboard", group: "App", keywords: "keyboard type input", run: () => terminalRef(focusedPaneId())?.focus() },
+  { id: "phone.keyboardHide", title: "Hide Keyboard", group: "App", keywords: "keyboard dismiss close", run: () => Keyboard.dismiss() },
+  { id: "phone.hosts", title: "Hosts…", group: "App", keywords: "server connect add host", run: () => { mobileView.set("hosts"); } },
+  { id: "phone.insertPath", title: "Insert Path…", group: "Pane", keywords: "insert path file folder", run: () => { const p = focusedPaneId(); if (p != null) sheet.set({ kind: "dir", pane: p, insert: true }); } },
+];
 
 function Palette() {
   const query = signal("");
   const results = computed(() => {
     const cmds = commands.filter((c) => c.palette !== false && !DESKTOP_ONLY.has(c.id) && (!c.enabled || c.enabled()));
-    return fuzzyFilter(query(), cmds, (c) => `${c.title} ${c.keywords ?? ""}`).slice(0, 50);
+    const items: PaletteItem[] = [
+      ...PHONE_COMMANDS.filter((c) => (c.id === "phone.compose" || c.id === "phone.insertPath" ? focusedPaneId() != null : true)),
+      ...cmds.map((c): PaletteItem => ({ id: c.id, title: c.title, group: c.group, keywords: c.keywords, run: c.run })),
+    ];
+    return fuzzyFilter(query(), items, (c) => `${c.title} ${c.keywords ?? ""}`).slice(0, 50);
   });
-  const run = (cmd: (typeof commands)[number]) => {
+  const run = (cmd: PaletteItem) => {
     closeSheet();
     cmd.run();
   };
@@ -480,30 +504,52 @@ function Palette() {
 }
 
 export function MobileSheet() {
-  const s = sheet();
-  if (!s) return null;
-  switch (s.kind) {
-    case "sessions":
-      return <SessionsSheet />;
-    case "pane":
-      return <PaneSheet />;
-    case "tab-actions":
-      return <TabActionsSheet tab={s.tab} />;
-    case "pane-actions":
-      return <PaneActionsSheet pane={s.pane} />;
-    case "session-actions":
-      return <SessionActionsSheet session={s.session} />;
-    case "workspace-menu":
-      return <WorkspaceMenu />;
-    case "rename":
-      return <RenameSheet />;
-    case "theme":
-      return <ThemeSheet />;
-    case "tabs":
-      return <MoveToTabSheet pane={s.pane} />;
-    case "palette":
-      return <Palette />;
-    default:
-      return null;
-  }
+  // Each kind is its own If: the app's components run once, so a sheet that
+  // is replaced by another (the palette opening the composer, a tab's
+  // actions opening Rename…) must mount anew rather than read `sheet()`
+  // once for the wrong kind.
+  const s = sheet;
+  return (
+    <>
+      <If when={s()?.kind === "sessions"}>
+        <SessionsSheet />
+      </If>
+      <If when={s()?.kind === "pane"}>
+        <PaneSheet />
+      </If>
+      <If when={s()?.kind === "tab-actions"}>
+        <TabActionsSheet tab={(s() as any)?.tab ?? 0} />
+      </If>
+      <If when={s()?.kind === "pane-actions"}>
+        <PaneActionsSheet pane={(s() as any)?.pane ?? 0} />
+      </If>
+      <If when={s()?.kind === "session-actions"}>
+        <SessionActionsSheet session={(s() as any)?.session ?? 0} />
+      </If>
+      <If when={s()?.kind === "workspace-menu"}>
+        <WorkspaceMenu />
+      </If>
+      <If when={s()?.kind === "rename"}>
+        <RenameSheet />
+      </If>
+      <If when={s()?.kind === "theme"}>
+        <ThemeSheet />
+      </If>
+      <If when={s()?.kind === "tabs"}>
+        <MoveToTabSheet pane={(s() as any)?.pane ?? 0} />
+      </If>
+      <If when={s()?.kind === "dir"}>
+        <DirSheet pane={(s() as any)?.pane ?? 0} insert={!!(s() as any)?.insert} />
+      </If>
+      <If when={s()?.kind === "composer"}>
+        <ComposerSheet pane={(s() as any)?.pane ?? 0} />
+      </If>
+      <If when={s()?.kind === "theme-actions"}>
+        <ThemeActionsSheet theme={(s() as any)?.theme ?? ""} />
+      </If>
+      <If when={s()?.kind === "palette"}>
+        <Palette />
+      </If>
+    </>
+  );
 }

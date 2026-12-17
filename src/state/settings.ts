@@ -136,6 +136,16 @@ export interface Settings {
   /** The app's icon (Settings ▸ General ▸ App Icon): one of
    * src/state/appIcon.ts's. */
   appIcon: string;
+  // Keyboard (the phone's key bar)
+  /** The keys the phone's key bar shows, in order (ids of
+   * src/mobile/keybar.ts's KEY_CATALOG); empty: all of them, default order. */
+  keyBarKeys: string[];
+  /** The key bar shows symbols (⌃ ⌥ ⇥) instead of names (Ctrl, Alt, Tab). */
+  keyBarSymbols: boolean;
+  /** The arrow keys are a joystick to drag instead of four keys. */
+  keyBarJoystick: boolean;
+  /** Key bar presses feel a light haptic. */
+  keyBarHaptics: boolean;
   // Updates (Settings ▸ General)
   /** Download a new version in the background as soon as it is found. */
   autoDownloadUpdates: boolean;
@@ -238,6 +248,10 @@ export const defaultSettings: Settings = {
   keymap: platform.os === "linux" ? "omarchy" : "default",
   superKey: "super",
   appIcon: "green-black",
+  keyBarKeys: [],
+  keyBarSymbols: false,
+  keyBarJoystick: false,
+  keyBarHaptics: true,
   autoDownloadUpdates: true,
   autoInstallUpdates: true,
   shareUsage: true,

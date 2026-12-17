@@ -60,8 +60,21 @@ See and change all of them in Settings → Shortcuts, where you can also choose 
 ## Android
 
 An Android build is a client of a remote Nex server: sessions and programs run in `nexd` on a computer, and the phone
-shows them with touch interaction (a hosts list, sessions, tabs, panes, the terminal with scroll and selection, a key
-bar over the keyboard, the command palette and settings).
+shows them with touch interaction, following Rex for iOS:
+
+- **Hosts**: a list of servers, an Add Host form (address and token, or a pasted connect link), and `nex://` links that
+  open the app with the form filled in. Switching hosts is in the sessions sheet.
+- **Sessions, tabs, panes**: sessions with filter and new-session, tabs with their activity marks, one pane at a time
+  with a pane switcher (split, zoom, close, rename, move to a tab), touch scroll and long-press selection with
+  Copy / Select All / Paste.
+- **Key bar** over the keyboard: Esc, Tab, Ctrl and Alt (latched for the next key), arrows (or a joystick to drag),
+  symbols a phone keyboard hides, a keyboard toggle, in the order Settings ▸ Keyboard puts them, with symbols or names
+  and haptics.
+- **Composer**: type a longer message in a sheet and insert or send it with Enter; Go to Directory and Insert Path
+  browse the server's folders.
+- **Command palette**, Themes (pick, Edit, Duplicate, Delete, Import), Settings (Interface, Themes, Terminal, Keyboard,
+  Notifications, Hosts, Developer, About), Diagnostics (the network trace, in Developer mode), and system
+  notifications from programs that ask (OSC 9 / 777), opening the pane they came from.
 
 On the computer, start a server other devices can reach (its address and token are written to `server.json` and
 `token` in `NEX_HOME`, or the default data directory):

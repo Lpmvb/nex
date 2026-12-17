@@ -3,14 +3,14 @@
 
 import { signal } from "nsh";
 
-export type MobileView = "workspace" | "hosts" | "settings";
+export type MobileView = "workspace" | "hosts" | "settings" | "diagnostics";
 
 /** The screen the app shows. Workspace covers a connecting or disconnected
  * host too: its cover says so and offers to open the hosts page. */
 export const mobileView = signal<MobileView>("workspace");
 
 /** The host being added or edited (null: the form is closed). */
-export const hostForm = signal<{ id: string | null } | null>(null);
+export const hostForm = signal<{ id: string | null; link?: string } | null>(null);
 
 export type Sheet =
   | { kind: "sessions" }
@@ -24,7 +24,9 @@ export type Sheet =
   | { kind: "theme" }
   | { kind: "shells"; for: "newTab" | "default" }
   | { kind: "tabs"; pane: number }
-  | { kind: "dir"; pane: number; insert: boolean };
+  | { kind: "dir"; pane: number; insert: boolean }
+  | { kind: "composer"; pane: number }
+  | { kind: "theme-actions"; theme: string };
 
 /** The sheet open over the workspace (null: none). */
 export const sheet = signal<Sheet | null>(null);

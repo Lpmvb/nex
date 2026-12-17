@@ -22,5 +22,8 @@
   "updater": {
     "github": "huacnlee/nex",
     "publicKey": "DPbPbZIWiulNo1fuxHNDLAvk0k6ZDN8ORWMBwS+pB/s="
-  }
+  },
+  "schemes": [
+    "nex"
+  ]
 }

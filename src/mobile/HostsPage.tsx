@@ -136,10 +136,11 @@ export function HostsPage() {
 /** Adding or editing a host: a full-screen form. */
 export function HostForm() {
   const editing = hostForm()?.id ? hosts().find((h) => h.id === hostForm()!.id) : undefined;
-  const name = signal(editing?.name ?? "");
-  const address = signal(editing?.address ?? "");
-  const token = signal(editing?.token ?? "");
-  const link = signal("");
+  const initial = hostForm()?.link ? parseConnectLink(hostForm()!.link!) : null;
+  const name = signal(editing?.name ?? initial?.name ?? "");
+  const address = signal(editing?.address ?? initial?.address ?? "");
+  const token = signal(editing?.token ?? initial?.token ?? "");
+  const link = signal(hostForm()?.link ?? "");
   const error = signal<string | null>(null);
 
   const applyLink = (text: string) => {
