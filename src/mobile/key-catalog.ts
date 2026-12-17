@@ -43,12 +43,17 @@ export const KEY_CATALOG: BarKey[] = [
 
 const BY_ID = new Map(KEY_CATALOG.map((k) => [k.id, k]));
 
+/** The default key bar, as Rex for iOS has it: Esc, Tab, Ctrl, Alt and the
+ * arrows (one joystick when that setting is on). */
+export const DEFAULT_BAR_IDS = ["escape", "tab", "ctrl", "alt", "left", "up", "down", "right"];
+
 /** The keys the bar shows for a saved choice: the chosen ids in their
- * order, or every key in the default order when none were chosen. */
+ * order, or the default bar when none were chosen. */
 export function barKeys(custom: string[]): BarKey[] {
   const chosen = (custom ?? []).map((id) => BY_ID.get(id)).filter((k): k is BarKey => !!k);
   const unique = chosen.filter((k, i) => chosen.findIndex((x) => x.id === k.id) === i);
-  return unique.length > 0 ? unique : KEY_CATALOG;
+  if (unique.length > 0) return unique;
+  return DEFAULT_BAR_IDS.map((id) => BY_ID.get(id)!).filter(Boolean);
 }
 
 /** The label a key shows: its symbol with "Use Symbols", else its name. */

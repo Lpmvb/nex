@@ -67,6 +67,24 @@ impl Nex {
         let _ = url;
     }
 
+    /// Calls any Rex API method on the connected Rex server (Android
+    /// only): for example `client.undo_close` or `com.superlogical.terminal.format`.
+    pub async fn rex_call(method: String, args: JsonValue) -> Result<JsonValue, String> {
+        store::store().rex_call(method, args).await
+    }
+
+    /// The screen and scrollback of `pane`'s terminal as plain text (Android
+    /// only), for previews.
+    pub async fn rex_format(pane: f64) -> Result<String, String> {
+        store::store().rex_format(pane as u64).await
+    }
+
+    /// Uploads a file (base64) to `pane`'s terminal on the Rex server
+    /// (Android only); the terminal types the file's path once it arrives.
+    pub async fn rex_upload(pane: f64, name: String, data: String) -> Result<(), String> {
+        store::store().rex_upload(pane as u64, name, data).await
+    }
+
     /// Ends the connection and stops reconnecting.
     pub fn disconnect() {
         let s = store::store();

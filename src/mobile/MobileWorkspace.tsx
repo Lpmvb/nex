@@ -1,22 +1,24 @@
-// The phone workspace: session pill, the session's tabs, the focused pane's
-// terminal, the key bar, and the cover that says when the server is out of
-// reach. One pane shows at a time (zoom or the focused one); with several
-// panes a chip over the terminal says which and switches them.
+// The phone's terminal screen, as Rex for iOS has it: an app header with a
+// back button to Sessions, the program tile, title, path, session name and
+// a menu; the terminal; horizontal swipes between the tab's panes; the key
+// bar over the keyboard or the floating pane capsule; and the cover that
+// says why a terminal isn't live.
 
-import { Clipboard, computed, effect, openUrl, Scroll, Text, untracked, View } from "nsh";
-import { NexTerminal, type NexTerminalRef } from "nex-native";
+import { Clipboard, computed, effect, keyboardFrame, openUrl, PanResponder, Text, untracked, View } from "nsh";
+import { Nex, NexTerminal, type NexTerminalRef } from "nex-native";
 import * as A from "../nex/actions";
-import { currentSession, currentSessionId, currentTab, focusedPaneId, modelReceived, paneInfo, sessions, status as connStatus } from "../nex/client";
+import { currentSession, currentSessionId, currentTab, modelReceived, paneInfo, reconcileSession, sessions, status as connStatus } from "../nex/client";
 import { layoutPanes } from "../nex/types";
 import { terminalTheme } from "../state/appearance";
 import { BASE_LINE, blinkPeriod, settings } from "../state/settings";
 import { selectedPanes, terminalRef, registerTerminal, find } from "../state/ui";
 import { showToast } from "../state/toasts";
-import { Icon, IconButton, StatusDot, ShellTile, color, terminalFamilies } from "../ui";
-import { paneTitle, tabActivity, tabTitle } from "../workspace/titles";
-import { activeHost, connectHost, hostLabel, reconnectHost } from "./hosts";
+import { Icon, terminalFamilies } from "../ui";
+import { activeHost, hostLabel, reconnectHost } from "./hosts";
 import { KeyBar } from "./KeyBar";
-import { keyMods, resetKeyMods, sheet } from "./ui";
+import { openTab } from "./session-nav";
+import { appStyle, isLight, palette, palette as pal, shortCwd } from "./theme";
+import { hideUndoTip, keyMods, mobileView, resetKeyMods, sheet, undoTip } from "./ui";
 
 function lineHeight(): number {
   return BASE_LINE * (1 + settings().lineHeight / 100);
@@ -32,118 +34,103 @@ function openLink(url: string) {
   showToast({ kind: "info", title: "Open link?", body: url, action: { label: "Open", run: () => openUrl(url) } }, 8000);
 }
 
-function TopBar() {
+function terminalBg(): string {
+  const t = terminalTheme() as any;
+  return (t && typeof t.background === "string" && t.background) || "#0b0f13";
+}
+
+/** The panes of the current tab in swipe order; a zoomed pane stands alone. */
+function tabPanes(): number[] {
+  const t = currentTab();
+  if (!t) return [];
+  if (t.zoomed != null) return [t.zoomed];
+  return layoutPanes(t.layout);
+}
+
+function shownPane(): number | null {
+  const t = currentTab();
+  if (!t) return null;
+  const ids = tabPanes();
+  if (ids.includes(t.focused)) return t.focused;
+  return ids[0] ?? null;
+}
+
+function stepPane(delta: number) {
+  const t = currentTab();
+  if (!t) return;
+  const ids = tabPanes();
+  if (ids.length < 2) return;
+  const cur = shownPane();
+  const i = cur == null ? 0 : Math.max(0, ids.indexOf(cur));
+  const next = ids[Math.min(ids.length - 1, Math.max(0, i + delta))];
+  if (next != null && next !== cur) {
+    void A.focusPane(next);
+    void A.markSeen(next);
+  }
+}
+
+function Header(props: { bg: string; light: boolean }) {
   const session = currentSession;
   const tab = currentTab;
-  const tabs = () => session()?.tabs ?? [];
+  const pane = () => paneInfo(shownPane());
+  const app = () => appStyle(pane());
+  const text = () => (props.light ? "#111111" : "#ffffff");
+  const sub = () => (props.light ? "#6e6e73" : "#9a9aa0");
+  const chip = () => (props.light ? "#00000012" : "#ffffff1f");
   return (
-    <View class="flex-row items-center gap-1 px-2 h-[46px] bg-chrome" testID="mobile-top-bar">
+    <View class="flex-row items-center gap-2 px-3 h-[54px]" style={{ backgroundColor: props.bg }} testID="workspace-header">
       <View
-        testID="session-pill"
-        class="flex-row items-center gap-1 h-[32px] pl-2 pr-1.5 rounded-full shrink-0 max-w-[150px]"
-        onPress={() => sheet.set({ kind: "sessions" })}
-        activeStyle={{ backgroundColor: color("toolbar-pressed") }}
+        class="w-[38px] h-[38px] rounded-full items-center justify-center"
+        style={{ backgroundColor: chip() }}
+        onPress={() => mobileView.set("sessions")}
+        activeStyle={{ opacity: 0.5 }}
         accessibilityLabel="Sessions"
+        role="button"
+        testID="workspace-back"
       >
-        <Icon name="stack" size={14} tone="toolbar-icon" />
-        <Text class="text-[13px] font-semibold text-foreground truncate shrink">{session()?.name ?? "Sessions"}</Text>
-        <Icon name="chevronDown" size={11} tone="toolbar-icon" />
+        <Icon name="chevronLeft" size={20} color={text()} />
       </View>
-      <Scroll horizontal scrollbar={false} class="flex-1 min-w-0" contentClass="flex-row items-center gap-1">
-        <Each of={tabs()} key={(t: any) => t.id}>
-          {(t: any, i: any) => {
-            const active = () => tab()?.id === t().id;
-            const act = () => tabActivity(t());
-            return (
-              <View
-                testID={`tab-${i()}`}
-                class={`flex-row items-center gap-1.5 h-[30px] pl-1.5 pr-1.5 rounded-full shrink-0 max-w-[190px] border ${active() ? "bg-tab border-tab-border" : "border-transparent"}`}
-                onPress={() => void A.selectTab(t().id)}
-                onLongPress={() => sheet.set({ kind: "tab-actions", tab: t().id })}
-                activeStyle={{ opacity: 0.7 }}
-              >
-                <ShellTile size={18} />
-                <Text class={`text-[13px] truncate shrink ${active() ? "text-foreground" : "text-tab-foreground-inactive"}`}>{tabTitle(t())}</Text>
-                <If when={act() !== "Idle"}>
-                  <StatusDot activity={act()} size={7} />
-                </If>
-                <If when={active()}>
-                  <View
-                    class="w-[20px] h-[20px] items-center justify-center rounded-full"
-                    onPress={() => void A.closeTab(t().id)}
-                    accessibilityLabel="Close Tab"
-                    role="button"
-                  >
-                    <Icon name="close" size={11} tone="toolbar-icon" />
-                  </View>
-                </If>
-              </View>
-            );
-          }}
-        </Each>
-        <View
-          testID="tab-new"
-          class="w-[30px] h-[30px] items-center justify-center rounded-full shrink-0"
-          onPress={() => void A.newTab()}
-          activeStyle={{ backgroundColor: color("toolbar-pressed") }}
-          accessibilityLabel="New Tab"
-          role="button"
-        >
-          <Icon name="plus" size={15} tone="toolbar-icon" />
+      <View
+        class="flex-1 flex-row items-center gap-2 min-w-0"
+        onPress={() => {
+          if (tab()) mobileView.set("tabOverview");
+        }}
+        activeStyle={{ opacity: 0.6 }}
+        accessibilityLabel="Tabs"
+        role="button"
+        testID="workspace-title"
+      >
+        <View class="w-[26px] h-[26px] rounded-[7px] items-center justify-center shrink-0" style={{ backgroundColor: app().bg }}>
+          <Icon name={app().icon} size={14} color={app().fg} />
         </View>
-      </Scroll>
-      <IconButton icon="command" variant="toolbar" label="Command Palette" onPress={() => sheet.set({ kind: "palette" })} testID="open-palette" />
-      <IconButton icon="dots" variant="toolbar" label="More" onPress={() => sheet.set({ kind: "workspace-menu" })} testID="open-menu" />
-    </View>
-  );
-}
-
-function SelectionBar(props: { pane: number }) {
-  const selected = () => !!selectedPanes()[props.pane];
-  const ref = () => terminalRef(props.pane);
-  const copy = async () => {
-    const t = ref();
-    if (!t) return;
-    const text = await t.selection();
-    if (text) await Clipboard.writeText(text);
-    t.clearSelection();
-  };
-  const paste = async () => {
-    const t = ref();
-    if (!t) return;
-    try {
-      const text = await Clipboard.readText();
-      if (text) t.paste(text);
-    } catch {
-      // No clipboard text.
-    }
-  };
-  return (
-    <If when={selected()}>
-      <View class="absolute left-0 right-0 bottom-2 items-center" style={{ pointerEvents: "box-none" }}>
-        <View class="flex-row items-center gap-1 px-1.5 py-1 rounded-full bg-panel border border-panel-border" style={{ pointerEvents: "auto" }}>
-          <SelButton label="Copy" icon="copy" onPress={() => void copy()} testID="selection-copy" />
-          <SelButton label="Select All" icon="layers" onPress={() => ref()?.selectAll()} testID="selection-all" />
-          <SelButton label="Paste" icon="copyPlus" onPress={() => void paste()} testID="selection-paste" />
-          <SelButton label="Done" icon="check" onPress={() => ref()?.clearSelection()} testID="selection-done" />
+        <View class="flex-1 min-w-0">
+          <View class="flex-row items-center gap-1.5 min-w-0">
+            <Text class="text-[15px] font-semibold truncate shrink-0" style={{ color: text(), maxWidth: "58%" }}>
+              {app().name}
+            </Text>
+            <Text class="text-[13px] truncate flex-1" style={{ color: sub() }}>
+              {shortCwd(pane()?.cwd ?? "")}
+            </Text>
+          </View>
+          <Text class="text-[12px] truncate" style={{ color: sub() }}>
+            {session()?.name ?? ""}
+          </Text>
         </View>
       </View>
-    </If>
-  );
-}
-
-function SelButton(props: { label: string; icon: any; onPress: () => void; testID?: string }) {
-  return (
-    <View
-      testID={props.testID}
-      class="flex-row items-center gap-1 h-[30px] px-2.5 rounded-full"
-      onPress={props.onPress}
-      activeStyle={{ backgroundColor: color("panel-hover") }}
-      accessibilityLabel={props.label}
-      role="button"
-    >
-      <Icon name={props.icon} size={13} tone="toolbar-icon" />
-      <Text class="text-[12px] font-medium text-foreground">{props.label}</Text>
+      <View
+        class="w-[38px] h-[38px] rounded-full items-center justify-center"
+        style={{ backgroundColor: chip() }}
+        onPress={() => {
+          const t = tab();
+          if (t) sheet.set({ kind: "tab-actions", tab: t.id });
+        }}
+        activeStyle={{ opacity: 0.5 }}
+        accessibilityLabel="Actions"
+        role="button"
+        testID="workspace-menu"
+      >
+        <Icon name="dots" size={19} color={text()} />
+      </View>
     </View>
   );
 }
@@ -182,7 +169,7 @@ function MobilePane(props: { id: number }) {
       modifier={keyMods().ctrl ? "ctrl" : keyMods().alt ? "alt" : null}
       onModifierUsed={() => resetKeyMods()}
       testID="pane-terminal"
-      accessibilityLabel={`Terminal: ${paneTitle(info())}`}
+      accessibilityLabel={`Terminal: ${info()?.title ?? "Terminal"}`}
       onPress={() => {
         if (!active()) void A.focusPane(props.id);
       }}
@@ -198,66 +185,227 @@ function MobilePane(props: { id: number }) {
   );
 }
 
-function ConnectionCover() {
+function SelButton(props: { label: string; icon: any; onPress: () => void; testID?: string }) {
+  const p = palette;
+  return (
+    <View
+      testID={props.testID}
+      class="flex-row items-center gap-1 h-[34px] px-3 rounded-full"
+      onPress={props.onPress}
+      activeStyle={{ opacity: 0.5 }}
+      accessibilityLabel={props.label}
+      role="button"
+    >
+      <Icon name={props.icon} size={14} color={p().accent} />
+      <Text class="text-[13px] font-medium" style={{ color: p().text }}>
+        {props.label}
+      </Text>
+    </View>
+  );
+}
+
+function SelectionBar(props: { pane: number }) {
+  const selected = () => !!selectedPanes()[props.pane];
+  const ref = () => terminalRef(props.pane);
+  const p = palette;
+  const copy = async () => {
+    const t = ref();
+    if (!t) return;
+    const text = await t.selection();
+    if (text) await Clipboard.writeText(text);
+    t.clearSelection();
+  };
+  const paste = async () => {
+    const t = ref();
+    if (!t) return;
+    try {
+      const text = await Clipboard.readText();
+      if (text) t.paste(text);
+    } catch {
+      // No clipboard text.
+    }
+  };
+  return (
+    <If when={selected()}>
+      <View class="absolute left-0 right-0 bottom-3 items-center" style={{ pointerEvents: "box-none" }}>
+        <View
+          class="flex-row items-center gap-0.5 px-1.5 py-1 rounded-full"
+          style={{ backgroundColor: p().card, pointerEvents: "auto" }}
+        >
+          <SelButton label="Copy" icon="copy" onPress={() => void copy()} testID="selection-copy" />
+          <SelButton label="Select All" icon="layers" onPress={() => ref()?.selectAll()} testID="selection-all" />
+          <SelButton label="Paste" icon="copyPlus" onPress={() => void paste()} testID="selection-paste" />
+          <SelButton label="Done" icon="check" onPress={() => ref()?.clearSelection()} testID="selection-done" />
+        </View>
+      </View>
+    </If>
+  );
+}
+
+/** The floating capsule at the bottom while the keyboard is closed: the
+ * tab's program tile (opens Tab Overview), the pane switcher, and new
+ * pane/tab. */
+function Capsule(props: { bg: string; light: boolean }) {
+  const p = palette;
+  const tab = currentTab;
+  const pane = () => paneInfo(shownPane());
+  const app = () => appStyle(pane());
+  const count = () => tabPanes().length;
+  const chip = () => (props.light ? "#00000014" : "#ffffff24");
+  const fg = () => (props.light ? "#111111" : "#ffffff");
+  return (
+    <View class="items-center pb-2 pt-1">
+      <View class="flex-row items-center gap-2 rounded-full px-2 py-1.5" style={{ backgroundColor: chip() }}>
+        <View
+          class="w-[32px] h-[32px] rounded-full items-center justify-center"
+          onPress={() => {
+            if (tab()) mobileView.set("tabOverview");
+          }}
+          activeStyle={{ opacity: 0.5 }}
+          role="button"
+          accessibilityLabel="Tabs"
+          testID="capsule-tabs"
+        >
+          <View class="w-[24px] h-[24px] rounded-[6px] items-center justify-center" style={{ backgroundColor: app().bg }}>
+            <Icon name={app().icon} size={13} color={app().fg} />
+          </View>
+        </View>
+        <View
+          class="flex-row items-center gap-1 h-[32px] px-3 rounded-full"
+          style={{ backgroundColor: props.light ? "#00000012" : "#00000066" }}
+          onPress={() => {
+            if (count() > 1) stepPane(1);
+            else if (tab()) mobileView.set("tabOverview");
+          }}
+          activeStyle={{ opacity: 0.6 }}
+          role="button"
+          accessibilityLabel="Switch pane"
+          testID="capsule-panes"
+        >
+          <Icon name="terminal" size={14} color={fg()} />
+          <Text class="text-[11px] font-semibold" style={{ color: fg() }}>
+            {`${count() > 1 ? `${Math.max(1, tabPanes().indexOf(shownPane() ?? 0) + 1)}/${count()}` : ""}▲`}
+          </Text>
+        </View>
+        <View
+          class="w-[32px] h-[32px] rounded-full items-center justify-center"
+          style={{ backgroundColor: p().accent }}
+          onPress={() => {
+            const t = tab();
+            if (t) sheet.set({ kind: "new-pane", session: currentSession()?.id ?? 0, pane: shownPane() ?? t.focused });
+          }}
+          activeStyle={{ opacity: 0.6 }}
+          role="button"
+          accessibilityLabel="New"
+          testID="capsule-new"
+        >
+          <Icon name="plus" size={17} color="#ffffff" />
+        </View>
+      </View>
+    </View>
+  );
+}
+
+function ConnectionCover(props: { bg: string; light: boolean }) {
   const st = () => connStatus();
   const host = () => activeHost();
-  const name = () => hostLabel(host());
+  const text = () => (props.light ? "#111111" : "#ffffff");
+  const sub = () => (props.light ? "#3c3c43" : "#b0b0b6");
   return (
     <If when={st().state !== "connected"}>
-      <View class="absolute inset-0 bg-chrome items-center justify-center px-6 gap-3" testID="connection-cover">
+      <View
+        class="absolute inset-0 items-center justify-center px-8 gap-3"
+        style={{ backgroundColor: props.light ? "#f2f2f7e6" : "#000000cc" }}
+        testID="connection-cover"
+      >
         <If
-          when={st().state === "connecting"}
+          when={st().state === "connecting" || st().state === "idle"}
           else={
             <>
-              <Icon name="errorCircle" size={30} tone="status-error" />
-              <Text class="text-[16px] font-semibold text-foreground">Can't reach {name()}</Text>
-              {st().message ? <Text class="text-[13px] text-fg-secondary text-center">{st().message}</Text> : null}
+              <Icon name="errorCircle" size={34} color={sub()} />
+              <Text class="text-[18px] font-semibold text-center" style={{ color: text() }}>
+                {`Can't reach ${hostLabel(host())}`}
+              </Text>
+              <Text class="text-[14px] text-center" style={{ color: sub() }}>
+                {st().message ?? "Check the address, and turn on Tailscale in Settings."}
+              </Text>
               <View class="flex-row items-center gap-2 pt-2">
                 <View
-                  class="h-[38px] px-4 rounded-full bg-primary items-center justify-center"
+                  class="h-[40px] px-5 rounded-[12px] items-center justify-center"
+                  style={{ backgroundColor: pal().accent }}
                   onPress={() => void reconnectHost()}
                   role="button"
                   accessibilityLabel="Retry"
                   testID="connection-retry"
                 >
-                  <Text class="text-[14px] font-semibold text-primary-foreground">Retry</Text>
+                  <Text class="text-[15px] font-semibold" style={{ color: "#ffffff" }}>
+                    Retry
+                  </Text>
                 </View>
                 <View
-                  class="h-[38px] px-4 rounded-full bg-button items-center justify-center"
-                  onPress={() => sheet.set({ kind: "workspace-menu" })}
+                  class="h-[40px] px-5 rounded-[12px] items-center justify-center"
+                  style={{ backgroundColor: props.light ? "#00000010" : "#ffffff24" }}
+                  onPress={() => mobileView.set("sessions")}
                   role="button"
-                  accessibilityLabel="Hosts"
+                  accessibilityLabel="Sessions"
                 >
-                  <Text class="text-[14px] font-medium text-foreground">Hosts</Text>
+                  <Text class="text-[15px] font-medium" style={{ color: text() }}>
+                    Sessions
+                  </Text>
                 </View>
               </View>
             </>
           }
         >
-          <Icon name="spinner" size={26} tone="toolbar-icon" />
-          <Text class="text-[16px] font-semibold text-foreground">Connecting to {name()}…</Text>
-          <Text class="text-[13px] text-fg-muted">{host()?.address}</Text>
+          <Icon name="spinner" size={28} color={sub()} />
+          <Text class="text-[17px] font-semibold" style={{ color: text() }}>
+            {`Connecting to ${hostLabel(host())}…`}
+          </Text>
+          <Text class="text-[13px]" style={{ color: sub() }}>
+            {(host()?.address ?? "").replace(/^https?:\/\//, "")}
+          </Text>
         </If>
       </View>
     </If>
   );
 }
 
-function PaneChip(props: { panes: number[]; shown: number | null }) {
-  const index = () => Math.max(0, props.panes.indexOf(props.shown ?? -1));
+function UndoNotice() {
+  const tip = undoTip;
+  const p = palette;
+  const undo = async () => {
+    const title = tip()?.title ?? "";
+    hideUndoTip();
+    try {
+      await Nex.rexCall("client.undo_close", {});
+      showToast({ kind: "success", title: `${title} restored` });
+    } catch (e) {
+      showToast({ kind: "error", title: "Couldn't undo", body: String((e as any)?.message ?? e) });
+    }
+  };
   return (
-    <If when={props.panes.length > 1 && props.shown != null}>
-      <View class="absolute right-2 top-2" style={{ pointerEvents: "box-none" }}>
+    <If when={tip() != null}>
+      <View class="absolute left-3 right-3 top-[58px] items-center" style={{ pointerEvents: "box-none", zIndex: 10 }}>
         <View
-          class="flex-row items-center gap-1 h-[28px] px-2.5 rounded-full bg-panel border border-panel-border"
-          onPress={() => sheet.set({ kind: "pane" })}
-          role="button"
-          accessibilityLabel="Panes"
-          testID="pane-chip"
-          style={{ pointerEvents: "auto" }}
+          class="flex-row items-center gap-3 h-[44px] pl-4 pr-2 rounded-full"
+          style={{ backgroundColor: p().card, pointerEvents: "auto" }}
+          testID="undo-notice"
         >
-          <Icon name="layers" size={12} tone="toolbar-icon" />
-          <Text class="text-[12px] font-medium text-foreground">{`Pane ${index() + 1}/${props.panes.length}`}</Text>
+          <Text class="text-[14px] font-medium" style={{ color: p().text }}>
+            {tip()?.title ?? ""}
+          </Text>
+          <View
+            class="h-[34px] px-3 rounded-full items-center justify-center"
+            style={{ backgroundColor: p().accent }}
+            onPress={() => void undo()}
+            role="button"
+            accessibilityLabel="Undo"
+            testID="undo-button"
+          >
+            <Text class="text-[13px] font-semibold" style={{ color: "#ffffff" }}>
+              Undo
+            </Text>
+          </View>
         </View>
       </View>
     </If>
@@ -265,75 +413,75 @@ function PaneChip(props: { panes: number[]; shown: number | null }) {
 }
 
 export function MobileWorkspace() {
-  const session = currentSession;
+  void modelReceived;
   const tab = currentTab;
-  const panes = computed(() => (tab() ? layoutPanes(tab()!.layout) : []));
   const shown = computed<number | null>(() => {
-    const t = tab();
-    if (!t) return null;
-    const list = layoutPanes(t.layout);
-    if (t.zoomed != null && list.includes(t.zoomed)) return t.zoomed;
-    if (list.includes(t.focused)) return t.focused;
-    return list[0] ?? null;
+    tab();
+    sessions();
+    return shownPane();
   });
   const connected = () => connStatus().state === "connected";
+  const bg = terminalBg;
+  const light = () => isLight(bg());
 
-  // Like the desktop's workspace: a server that has sessions shows its most
-  // recently active one; a new server gets a session when it has none.
-  let creating = false;
+  // Keep a session selected when the app lands in the workspace (returning
+  // from a closed tab, or a session that ended).
   effect(() => {
-    const st = connStatus();
     const all = sessions();
-    const received = modelReceived();
-    untracked(() => {
-      if (st.state !== "connected" || !received) return;
-      if (all.length === 0) {
-        if (creating) return;
-        creating = true;
-        void A.newSession().then((id) => {
-          if (id == null) creating = false;
-        }, () => (creating = false));
-        return;
-      }
-      creating = false;
-      const id = currentSessionId();
-      if (id == null || !all.some((s) => s.id === id)) {
-        const next = [...all].sort((a, b) => b.last_active_at - a.last_active_at)[0];
-        currentSessionId.set(next.id);
-      }
-    });
+    const id = currentSessionId();
+    if (connStatus().state !== "connected" || !modelReceived()) return;
+    if (!all.length) return;
+    if (id == null || !all.some((s) => s.id === id)) {
+      untracked(() => reconcileSession());
+    }
   });
 
+  // Swipe left/right across the terminal to move to the next/previous pane,
+  // as Rex for iOS pages between panes. Only a clearly horizontal drag is
+  // taken; vertical scrolling and selection stay the terminal's.
+  const pan = PanResponder.create({
+    onMoveShouldSetPanResponderCapture: (_e: any, g: any) => Math.abs(g.dx) > 26 && Math.abs(g.dx) > Math.abs(g.dy) * 2,
+    onPanResponderRelease: (_e: any, g: any) => {
+      if (g.dx < -46 || g.vx < -0.45) stepPane(1);
+      else if (g.dx > 46 || g.vx > 0.45) stepPane(-1);
+    },
+  });
+
+  const keyboardOpen = () => keyboardFrame().height > 0;
+
   return (
-    <View class="flex-1" testID="mobile-workspace">
-      <TopBar />
-      <View class="flex-1 bg-pane">
-        <If when={connected() && shown() != null}>
-          <MobilePane id={shown()!} />
-        </If>
-        <If when={connected() && shown() == null}>
-          <View class="flex-1 items-center justify-center gap-3 px-6">
-            <Icon name="terminal" size={30} tone="toolbar-icon" />
-            <Text class="text-[15px] font-semibold text-foreground">No open session</Text>
-            <View
-              class="h-[36px] px-4 rounded-full bg-primary items-center justify-center"
-              onPress={() => void A.newSession()}
-              role="button"
-              accessibilityLabel="New Session"
-            >
-              <Text class="text-[14px] font-semibold text-primary-foreground">New Session</Text>
+    <View class="flex-1" style={{ backgroundColor: bg() }} testID="mobile-workspace">
+      <Header bg={bg()} light={light()} />
+      <View class="flex-1 min-h-0" {...pan.panHandlers}>
+        <If
+          when={shown() != null}
+          else={
+            <View class="flex-1 items-center justify-center gap-3">
+              <Icon name="spinner" size={26} color={light() ? "#6e6e73" : "#9a9aa0"} />
+              <Text class="text-[14px]" style={{ color: light() ? "#6e6e73" : "#9a9aa0" }}>
+                {connected() ? "No pane here" : "Connecting…"}
+              </Text>
             </View>
-          </View>
+          }
+        >
+          <Each of={shown() != null ? [shown()!] : []} key={(p: number) => p}>
+            {(p: any) => <MobilePane id={p()} />}
+          </Each>
         </If>
-        <If when={connected() && shown() != null}>
+        <ConnectionCover bg={bg()} light={light()} />
+        <If when={shown() != null}>
           <SelectionBar pane={shown()!} />
         </If>
-        <PaneChip panes={panes()} shown={shown()} />
-        <ConnectionCover />
       </View>
-      <View class="bg-chrome" style={{ paddingBottom: "env(keyboard-inset-height)" }}>
-        <View class="bg-chrome" style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
-          <KeyBar pane={connected() ? shown() : null} />
+      <UndoNotice />
+      <View class="pb-2">
+        <View style={{ paddingBottom: keyboardOpen() ? "env(keyboard-inset-height)" : 0 }}>
+          <If when={keyboardOpen()} else={<Capsule bg={bg()} light={light()} />}>
+            <KeyBar pane={shown()} terminalBg={bg()} />
+          </If>
+          <If when={!keyboardOpen()}>
+            <View style={{ paddingBottom: "env(safe-area-inset-bottom)" }} />
+          </If>
         </View>
       </View>
     </View>

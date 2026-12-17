@@ -1,10 +1,11 @@
-// Sheets the phone opens from the palette, the menus and the theme tiles:
-// the server's directories (Go to Directory… / Insert Path…), the composer
-// that types a longer message into the terminal, and a theme's actions.
+// Sheets the phone opens from the menus and tiles: the server's directories
+// (Go to Directory… / Insert Path…), the composer (text and attachments,
+// uploaded to the terminal's host), and a theme's actions.
 
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { AlertDialog, Input } from "nsh/base";
 import { Nex } from "nex-native";
+import { Picker } from "nsh";
 import * as A from "../nex/actions";
 import { paneInfo } from "../nex/client";
 import type { DirEntry } from "../nex/types";
@@ -14,9 +15,11 @@ import { fuzzyFilter } from "../state/fuzzy";
 import { setSetting, settings } from "../state/settings";
 import { builtInThemes, type TerminalTheme } from "../state/themes";
 import { terminalRef } from "../state/ui";
-import { Switch } from "../ui";
+import { showToast } from "../state/toasts";
+import { Icon } from "../ui";
 import { baseName, shortPath } from "../workspace/titles";
 import { Separator, SheetRow, SheetShell } from "./sheet-parts";
+import { appStyle, base64, palette, shortCwd } from "./theme";
 import { closeSheet } from "./ui";
 
 /** A path quoted for the shell: double quotes on Windows, single quotes
@@ -39,9 +42,6 @@ function parentOf(path: string): string | null {
 }
 
 export function DirSheet(props: { pane: number; insert: boolean }) {
-  // Props are reactive: read the pane once, when the sheet opens, or the
-  // expressions feeding them (the sheet signal) would turn them into 0 as
-  // the sheet closes.
   const pane = props.pane;
   const insert = props.insert;
   const here = signal<{ path: string; entries: DirEntry[] } | null>(null);
@@ -73,17 +73,17 @@ export function DirSheet(props: { pane: number; insert: boolean }) {
     closeSheet();
     const native = path.match(/^\/[A-Za-z]:\//) ? path.slice(1) : path;
     const quoted = quotePath(native);
-    // Typed without Enter: the person sees it and decides.
     if (insert) Nex.sendText(pane, quoted);
     else Nex.sendText(pane, `cd ${quoted}`);
     setTimeout(() => terminalRef(pane)?.focus(), 0);
   };
   const current = () => here()?.path ?? "";
   const parent = () => parentOf(current());
+  const p = palette;
   return (
     <SheetShell title={insert ? "Insert Path" : "Go to Directory"} height="78%" testID="dir-sheet">
-      <View class="px-3 pt-2 gap-1.5">
-        <Text class="text-[12px] text-fg-muted px-1" testID="dir-path">
+      <View class="px-4 pt-1 gap-2">
+        <Text class="text-[12px]" style={{ color: p().secondary }} testID="dir-path">
           {shortPath(current()) || "…"}
         </Text>
         <Input
@@ -92,41 +92,41 @@ export function DirSheet(props: { pane: number; insert: boolean }) {
           placeholder="Filter this folder"
           autoCorrect={false}
           autoCapitalize="none"
-          class="h-[38px] text-[15px] px-3 rounded-[10px] bg-panel-field text-foreground placeholder:text-panel-placeholder"
+          class="h-[40px] text-[15px] px-3 rounded-[11px]"
+          style={{ backgroundColor: p().card, color: p().text }}
           accessibilityLabel="Filter this folder"
         />
       </View>
-      <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="py-1" testID="dir-list">
-        <If when={current() !== ""}>
-          <SheetRow
-            icon="folder"
-            label={baseName(current()) || current()}
-            detail="Use this folder"
-            onPress={() => choose(current())}
-            testID="dir-choose"
-          />
-        </If>
-        <If when={parent() != null}>
-          <SheetRow icon="arrowUp" label="Parent Folder" detail={shortPath(parent() ?? "")} onPress={() => void load(parent())} />
-        </If>
-        <Separator />
-        <Each of={entries()} key={(e: DirEntry) => e.name}>
-          {(e: any) => (
-            <SheetRow
-              icon={e().is_dir ? "folder" : "file"}
-              label={e().name}
-              testID={`dir-entry-${e().name}`}
-              onPress={() => {
-                const path = `${current().replace(/\/+$/, "")}/${e().name}`;
-                if (e().is_dir) void load(path);
-                else choose(path);
-              }}
-            />
-          )}
-        </Each>
+      <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="pt-2 pb-6 gap-2" testID="dir-list">
+        <View class="rounded-[16px] overflow-hidden" style={{ backgroundColor: p().card }}>
+          <If when={current() !== ""}>
+            <SheetRow icon="folder" label={baseName(current()) || current()} detail="Use this folder" onPress={() => choose(current())} testID="dir-choose" />
+            <Separator inset={52} />
+          </If>
+          <If when={parent() != null}>
+            <SheetRow icon="arrowUp" label="Parent Folder" detail={shortPath(parent() ?? "")} onPress={() => void load(parent())} />
+            <Separator inset={52} />
+          </If>
+          <Each of={entries()} key={(e: DirEntry) => e.name}>
+            {(e: any) => (
+              <SheetRow
+                icon={e().is_dir ? "folder" : "file"}
+                label={e().name}
+                testID={`dir-entry-${e().name}`}
+                onPress={() => {
+                  const path = `${current().replace(/\/+$/, "")}/${e().name}`;
+                  if (e().is_dir) void load(path);
+                  else choose(path);
+                }}
+              />
+            )}
+          </Each>
+        </View>
         <If when={here() != null && entries().length === 0}>
-          <View class="px-4 py-6 items-center">
-            <Text class="text-[13px] text-fg-muted">{query().trim() ? "Nothing matches" : "This folder is empty"}</Text>
+          <View class="py-6 items-center">
+            <Text class="text-[14px]" style={{ color: p().secondary }}>
+              {query().trim() ? "Nothing matches" : "This folder is empty"}
+            </Text>
           </View>
         </If>
       </Scroll>
@@ -134,61 +134,189 @@ export function DirSheet(props: { pane: number; insert: boolean }) {
   );
 }
 
+interface Attachment {
+  id: number;
+  name: string;
+  bytes: Uint8Array;
+}
+
+let nextAttachment = 1;
+
+/** The composer, as Rex for iOS has it: a message and attachments; Send
+ * uploads the files to the terminal's host (it types their paths) and then
+ * types the message and Return. */
 export function ComposerSheet(props: { pane: number }) {
   const pane = props.pane;
+  const p = palette;
   const text = signal("");
-  const sendEnter = signal(true);
-  const target = () => paneInfo(pane)?.title || "terminal";
-  const insert = () => {
-    const t = terminalRef(pane);
-    if (t && text()) t.paste(text());
+  const attachments = signal<Attachment[]>([]);
+  const addOpen = signal(false);
+  const sending = signal(false);
+  const info = () => paneInfo(pane);
+  const app = () => appStyle(info());
+  const addImages = async () => {
+    addOpen.set(false);
+    try {
+      const picked = await Picker.pickImages({ maxDimension: 2048 } as any);
+      const next = attachments().slice();
+      for (const img of picked) {
+        const bytes = new Uint8Array(await (img.file as any).arrayBuffer());
+        const name = (img.file as any).name || `photo-${nextAttachment}.jpg`;
+        next.push({ id: nextAttachment++, name, bytes });
+      }
+      attachments.set(next);
+    } catch (e) {
+      showToast({ kind: "error", title: "Couldn't pick photos", body: String((e as any)?.message ?? e) });
+    }
+  };
+  const addFiles = async () => {
+    addOpen.set(false);
+    try {
+      const picked = await Picker.pickFiles({ multiple: true } as any);
+      const next = attachments().slice();
+      for (const f of picked) {
+        if (!f.file || f.status !== "read") continue;
+        const bytes = new Uint8Array(await (f.file as any).arrayBuffer());
+        next.push({ id: nextAttachment++, name: f.name, bytes });
+      }
+      attachments.set(next);
+    } catch (e) {
+      showToast({ kind: "error", title: "Couldn't pick files", body: String((e as any)?.message ?? e) });
+    }
+  };
+  const removeAttachment = (id: number) => attachments.set(attachments().filter((a) => a.id !== id));
+  const finish = () => {
     closeSheet();
     setTimeout(() => terminalRef(pane)?.focus(), 0);
   };
-  const send = () => {
-    const t = terminalRef(pane);
-    if (t && text()) {
-      t.paste(text());
-      if (sendEnter()) t.sendText("\r");
+  const send = async (withEnter: boolean) => {
+    if (sending()) return;
+    const body = text();
+    const files = attachments();
+    if (!body.trim() && files.length === 0) return;
+    sending.set(true);
+    try {
+      for (const f of files) {
+        await Nex.rexUpload(pane, f.name, base64(f.bytes));
+      }
+      const t = terminalRef(pane);
+      if (t) {
+        if (body) t.paste(body);
+        if (withEnter && (body || files.length > 0)) t.sendText("\r");
+      }
+      finish();
+    } catch (e) {
+      showToast({ kind: "error", title: "Couldn't send", body: String((e as any)?.message ?? e) });
+    } finally {
+      sending.set(false);
     }
-    closeSheet();
-    setTimeout(() => terminalRef(pane)?.focus(), 0);
   };
   return (
-    <SheetShell title="Compose" height="auto" testID="composer-sheet">
-      <View class="px-3 pt-2.5 pb-3 gap-2.5">
-        <Text class="text-[12px] text-fg-muted px-1">{`To ${target()}`}</Text>
+    <View class="absolute inset-0" style={{ zIndex: 25 }} testID="composer-sheet">
+      <View class="absolute inset-0" style={{ backgroundColor: p().scrim }} onPress={finish} />
+      <View
+        class="absolute left-0 right-0 bottom-0 rounded-t-[18px] px-3 pt-3 gap-2"
+        style={{
+          backgroundColor: p().page,
+          marginBottom: "env(keyboard-inset-height)",
+          paddingBottom: "calc(env(safe-area-inset-bottom) + 10px)",
+        }}
+      >
+        <View class="flex-row items-center gap-2 px-1">
+          <View class="w-[22px] h-[22px] rounded-[6px] items-center justify-center" style={{ backgroundColor: app().bg }}>
+            <Icon name={app().icon} size={12} color={app().fg} />
+          </View>
+          <Text class="text-[12px] truncate flex-1" style={{ color: p().secondary }}>
+            {`${app().name} ${shortCwd(info()?.cwd ?? "")}`}
+          </Text>
+        </View>
+        <If when={attachments().length > 0}>
+          <View class="flex-row flex-wrap gap-1.5 px-1">
+            <Each of={attachments()} key={(a: Attachment) => a.id}>
+              {(a: any) => (
+                <View class="flex-row items-center gap-1.5 h-[30px] pl-2.5 pr-1.5 rounded-full" style={{ backgroundColor: p().card }}>
+                  <Icon name="paperclip" size={12} color={p().secondary} />
+                  <Text class="text-[12px] max-w-[120px] truncate" style={{ color: p().text }}>
+                    {a().name}
+                  </Text>
+                  <View
+                    class="w-[20px] h-[20px] rounded-full items-center justify-center"
+                    onPress={() => removeAttachment(a().id)}
+                    role="button"
+                    accessibilityLabel={`Remove ${a().name}`}
+                  >
+                    <Icon name="close" size={11} color={p().secondary} />
+                  </View>
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
         <Input
           value={text()}
           onChange={(e) => text.set(e.value)}
           multiline
-          submitBehavior="newline"
           autoFocus
           autoCorrect={false}
-          autoCapitalize="none"
-          placeholder="Type, then Send to the terminal"
-          class="text-[15px] px-3 py-2.5 rounded-[10px] border border-field-border bg-field text-foreground placeholder:text-fg-placeholder"
-          style={{ height: 132 }}
+          autoCapitalize="sentences"
+          placeholder="Type a message in every pane"
+          class="text-[16px] px-3 py-2.5 rounded-[14px]"
+          style={{ backgroundColor: p().card, color: p().text, height: 96 }}
           accessibilityLabel="Message"
           testID="composer-input"
         />
-        <View class="flex-row items-center gap-2 px-1">
-          <Switch label="Press Enter after" checked={sendEnter()} onChange={(v) => sendEnter.set(v)} />
-          <Text class="text-[13px] text-foreground flex-1">Press Enter after</Text>
-        </View>
-        <View class="flex-row items-center justify-end gap-2">
-          <View class="h-[36px] px-4 rounded-full bg-button items-center justify-center" onPress={closeSheet} role="button" accessibilityLabel="Cancel">
-            <Text class="text-[14px] font-medium text-foreground">Cancel</Text>
+        <If when={addOpen()}>
+          <View class="rounded-[14px] overflow-hidden" style={{ backgroundColor: p().card }}>
+            <SheetRow icon="image" label="Photo Library" onPress={() => void addImages()} testID="composer-photos" />
+            <Separator inset={48} />
+            <SheetRow icon="paperclip" label="Files" onPress={() => void addFiles()} testID="composer-files" />
           </View>
-          <View class="h-[36px] px-4 rounded-full bg-button items-center justify-center" onPress={insert} role="button" accessibilityLabel="Insert" testID="composer-insert">
-            <Text class="text-[14px] font-medium text-foreground">Insert</Text>
+        </If>
+        <View class="flex-row items-center gap-2 pt-0.5">
+          <View
+            class="w-[38px] h-[38px] rounded-full items-center justify-center"
+            style={{ backgroundColor: p().card }}
+            onPress={() => addOpen.update((v) => !v)}
+            activeStyle={{ opacity: 0.5 }}
+            role="button"
+            accessibilityLabel="Add attachment"
+            testID="composer-add"
+          >
+            <Icon name="plus" size={19} color={p().text} />
           </View>
-          <View class="h-[36px] px-5 rounded-full bg-primary items-center justify-center" onPress={send} role="button" accessibilityLabel="Send" testID="composer-send">
-            <Text class="text-[14px] font-semibold text-primary-foreground">Send</Text>
+          <View
+            class="h-[38px] px-3 rounded-full items-center justify-center"
+            style={{ backgroundColor: p().card }}
+            onPress={() => void send(false)}
+            activeStyle={{ opacity: 0.5 }}
+            role="button"
+            accessibilityLabel="Insert"
+            testID="composer-insert"
+          >
+            <Text class="text-[14px] font-medium" style={{ color: p().text }}>
+              Insert
+            </Text>
+          </View>
+          <View class="flex-1" />
+          <View
+            class="h-[38px] px-5 rounded-full flex-row items-center gap-1.5"
+            style={{ backgroundColor: p().accent, opacity: sending() ? 0.5 : 1 }}
+            onPress={() => void send(true)}
+            activeStyle={{ opacity: 0.7 }}
+            role="button"
+            accessibilityLabel="Send"
+            testID="composer-send"
+          >
+            <If when={sending()} else={<Icon name="arrowUp" size={15} color="#ffffff" />}>
+              <Icon name="spinner" size={14} color="#ffffff" />
+            </If>
+            <Text class="text-[15px] font-semibold" style={{ color: "#ffffff" }}>
+              Send
+            </Text>
           </View>
         </View>
       </View>
-    </SheetShell>
+    </View>
   );
 }
 
@@ -210,41 +338,53 @@ export function ThemeActionsSheet(props: { theme: string }) {
   };
   return (
     <SheetShell title={t()?.name ?? "Theme"} height="auto" testID="theme-actions-sheet">
-      <View class="py-1">
-        <If when={!!t()}>
-          <SheetRow
-            icon="check"
-            label={t()?.appearance === "dark" ? "Use as Dark Theme" : "Use as Light Theme"}
-            onPress={() => {
-              const theme = t();
-              if (theme) setSetting(theme.appearance === "dark" ? "darkTheme" : "lightTheme", theme.id);
-              closeSheet();
-            }}
-          />
-          <If when={!t()?.builtIn}>
+      <View class="px-4 pb-6 gap-2">
+        <View class="rounded-[16px] overflow-hidden" style={{ backgroundColor: palette().card }}>
+          <If when={!!t()}>
             <SheetRow
-              icon="pencil"
-              label="Edit…"
+              icon="check"
+              label={t()?.appearance === "dark" ? "Use as Dark Theme" : "Use as Light Theme"}
               onPress={() => {
+                const theme = t();
+                if (theme) setSetting(theme.appearance === "dark" ? "darkTheme" : "lightTheme", theme.id);
                 closeSheet();
-                editTheme(themeId);
               }}
             />
+            <If when={!t()?.builtIn}>
+              <Separator inset={48} />
+              <SheetRow
+                icon="pencil"
+                label="Edit…"
+                onPress={() => {
+                  closeSheet();
+                  editTheme(themeId);
+                }}
+              />
+            </If>
+            <Separator inset={48} />
+            <SheetRow
+              icon="copyPlus"
+              label="Duplicate…"
+              onPress={() => {
+                const theme = t();
+                closeSheet();
+                if (theme) duplicateTheme(theme);
+              }}
+            />
+            <If when={!t()?.builtIn}>
+              <Separator inset={48} />
+              <SheetRow
+                icon="trash"
+                danger
+                label="Delete…"
+                onPress={() => {
+                  const theme = t();
+                  if (theme) void confirmDelete(theme);
+                }}
+              />
+            </If>
           </If>
-          <SheetRow
-            icon="copyPlus"
-            label="Duplicate…"
-            onPress={() => {
-              const theme = t();
-              closeSheet();
-              if (theme) duplicateTheme(theme);
-            }}
-          />
-          <If when={!t()?.builtIn}>
-            <Separator />
-            <SheetRow icon="trash" danger label="Delete…" onPress={() => { const theme = t(); if (theme) void confirmDelete(theme); }} />
-          </If>
-        </If>
+        </View>
       </View>
     </SheetShell>
   );

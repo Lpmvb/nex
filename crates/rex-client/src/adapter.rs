@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use nex_core::client::ClientEvent;
 use nex_core::proto::*;
 use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::control::{Caller, Control, ControlIn, Hello};
 use crate::data::{self, DataIn};
@@ -25,6 +25,7 @@ const SHELL_FLAVOR: &str = "com.superlogical.terminal.shell";
 pub struct RexLink {
     tx: mpsc::UnboundedSender<ClientMsg>,
     close_tx: mpsc::UnboundedSender<()>,
+    wake_tx: mpsc::UnboundedSender<Wake>,
 }
 
 impl RexLink {
@@ -41,12 +42,13 @@ impl RexLink {
     ) -> Result<(RexLink, ServerInfo, u64), String> {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<ClientMsg>();
         let (close_tx, close_rx) = mpsc::unbounded_channel::<()>();
+        let (wake_tx, wake_rx) = mpsc::unbounded_channel::<Wake>();
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel::<Result<(ServerInfo, u64), String>>(1);
         let url = url.to_string();
         let client_name = client_name.to_string();
         let version = version.to_string();
         let platform = platform.to_string();
-        let handle = RexLink { tx: cmd_tx, close_tx };
+        let handle = RexLink { tx: cmd_tx, close_tx, wake_tx: wake_tx.clone() };
         let thread = std::thread::Builder::new()
             .name("rex-client".into())
             .spawn(move || {
@@ -62,8 +64,7 @@ impl RexLink {
                         Ok((control, client_num, ready)) => {
                             let _ = init_tx.send(Ok((ready.info.clone(), client_num)));
                             let (data_tx, data_rx) = mpsc::unbounded_channel::<(String, DataIn)>();
-                            let (wake_tx, wake_rx) = mpsc::unbounded_channel::<Wake>();
-                            let state = Backend {
+                            let mut state = Backend {
                                 sink: Box::new(sink),
                                 caller: control.caller(),
                                 url: url.clone(),
@@ -83,6 +84,7 @@ impl RexLink {
                                 created: ready.created,
                                 info: ready.info,
                             };
+                            state.seed_new_blocks();
                             run(control, state, cmd_rx, data_rx, wake_rx, close_rx).await;
                         }
                         Err(e) => {
@@ -115,6 +117,23 @@ impl RexLink {
 
     pub fn close(&self) {
         let _ = self.close_tx.send(());
+    }
+
+    /// Calls any Rex API method on the connection: `done` gets the result
+    /// (or the error's text).
+    pub fn call(&self, method: String, args: Value, done: oneshot::Sender<Result<Value, String>>) -> bool {
+        self.wake_tx.send(Wake::RexCall { method, args, done }).is_ok()
+    }
+
+    /// Uploads a file to the terminal of `pane` (it types the file's path
+    /// once the upload finishes).
+    pub fn upload(&self, pane: u64, name: String, bytes: Vec<u8>, done: oneshot::Sender<Result<(), String>>) -> bool {
+        self.wake_tx.send(Wake::Upload { pane, name, bytes, done }).is_ok()
+    }
+
+    /// The screen and scrollback of `pane`'s terminal as plain text.
+    pub fn format(&self, pane: u64, done: oneshot::Sender<Result<String, String>>) -> bool {
+        self.wake_tx.send(Wake::Format { pane, done }).is_ok()
     }
 }
 
@@ -268,7 +287,7 @@ impl BlockState {
             label,
             title: String::new(),
             cwd: String::new(),
-            program: "terminal".into(),
+            program: String::new(),
             pid: None,
             cols: 80,
             rows: 24,
@@ -299,8 +318,77 @@ enum Wake {
         rows: Option<u16>,
         program: Option<String>,
         pid: Option<u32>,
+        statuses: Vec<(String, StatusRecord)>,
     },
     Reopen(u64),
+    /// Calls a Rex API method on the connection.
+    RexCall {
+        method: String,
+        args: Value,
+        done: oneshot::Sender<Result<Value, String>>,
+    },
+    /// Uploads a file to a pane's terminal.
+    Upload {
+        pane: u64,
+        name: String,
+        bytes: Vec<u8>,
+        done: oneshot::Sender<Result<(), String>>,
+    },
+    /// Reads a pane's terminal screen as plain text.
+    Format {
+        pane: u64,
+        done: oneshot::Sender<Result<String, String>>,
+    },
+}
+
+/// Uploads one file to a terminal block: reserves the stream with
+/// `terminal.upload_begin`, then sends the bytes on the returned ticket.
+async fn upload_task(
+    caller: &Caller,
+    url: &str,
+    dial: &Dialer,
+    session: &str,
+    block: &str,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let uuid = new_uuid();
+    let ref_id = format!("upload:{uuid}");
+    let res = caller
+        .call(
+            "com.superlogical.terminal.upload_begin",
+            json!({
+                "session_id": session,
+                "block_id": block,
+                "args": {"ref": ref_id, "name": name, "size": bytes.len()},
+            }),
+        )
+        .await
+        .map_err(|e| format!("upload_begin: {e}"))?;
+    let ticket = res.get("ticket").and_then(|v| v.as_str()).ok_or("upload_begin returned no ticket")?;
+    data::upload_bytes(url, ticket, bytes, dial).await
+}
+
+/// A UUID (version 4 layout) made from the clock and a counter; good enough
+/// for the server's upload refs.
+fn new_uuid() -> String {
+    use std::sync::atomic::AtomicU64;
+    static CTR: AtomicU64 = AtomicU64::new(1);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    let c = CTR.fetch_add(1, Ordering::Relaxed);
+    let mut x = nanos ^ c.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let a = next() as u32;
+    let b = next() as u16;
+    let c2 = ((next() as u16) & 0x0fff) | 0x4000;
+    let d = ((next() as u16) & 0x3fff) | 0x8000;
+    let e = next() as u64 & 0xffff_ffff_ffff;
+    format!("{a:08x}-{b:04x}-{c2:04x}-{d:04x}-{e:012x}")
 }
 
 /// Collects the blocks of one view into `blocks`, keeping their state.
@@ -571,10 +659,16 @@ impl Backend {
             let last_output_ms = meta.last_output.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
             panes_out.push(PaneInfo {
                 id: pane,
-                name: if meta.label.is_empty() { None } else { Some(meta.label.clone()) },
+                name: if meta.label.is_empty() || meta.label == "shell" || meta.label == "terminal" {
+                    None
+                } else {
+                    Some(meta.label.clone())
+                },
                 title: if !meta.title.is_empty() {
                     meta.title.clone()
-                } else if !meta.label.is_empty() {
+                } else if !meta.program.is_empty() && meta.program != "terminal" {
+                    meta.program.clone()
+                } else if !meta.label.is_empty() && meta.label != "shell" {
                     meta.label.clone()
                 } else {
                     "Terminal".into()
@@ -681,12 +775,41 @@ impl Backend {
                 let size = caller.call("com.superlogical.terminal.size", with_args(json!({}))).await.ok();
                 let cols = size.as_ref().and_then(|v| v.get("columns").and_then(|c| c.as_u64())).map(|c| c as u16);
                 let rows = size.as_ref().and_then(|v| v.get("rows").and_then(|c| c.as_u64())).map(|c| c as u16);
-                let program = size
-                    .as_ref()
-                    .and_then(|v| v.pointer("/owner_client/principal/node"))
-                    .and_then(|n| n.as_str())
-                    .map(str::to_string);
-                let _ = tx.send(Wake::BlockInfo { block, title, pwd, cols, rows, program, pid: None });
+                // What runs in front (program, cwd, pid), and what the
+                // program last reported of itself (activity).
+                let mut fg_name: Option<String> = None;
+                let mut fg_cwd: Option<String> = None;
+                let mut pid: Option<u32> = None;
+                if let Ok(process) = caller.call("com.superlogical.terminal.process", with_args(json!({}))).await {
+                    if let Some(fg) = process.get("foreground") {
+                        fg_name = fg.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+                        fg_cwd = fg.get("cwd").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+                        pid = fg.get("pid").and_then(|v| v.as_u64()).map(|v| v as u32);
+                    }
+                }
+                let mut statuses: Vec<(String, StatusRecord)> = Vec::new();
+                let mut status_app: Option<String> = None;
+                if let Ok(ps) = caller.call("com.superlogical.terminal.program_status", with_args(json!({}))).await {
+                    if let Some(list) = ps.get("records").and_then(|v| v.as_array()) {
+                        for r in list {
+                            let id = r.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let state = r.get("state").and_then(|v| v.as_str()).unwrap_or("idle").to_string();
+                            let msg = r.get("msg").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string);
+                            let progress = r.get("progress").and_then(|v| v.as_u64()).map(|v| v as u8);
+                            if status_app.is_none() {
+                                if let Some(app) = r.get("effective_app").or_else(|| r.get("app")).and_then(|v| v.as_str()) {
+                                    if !app.is_empty() {
+                                        status_app = Some(app.to_string());
+                                    }
+                                }
+                            }
+                            statuses.push((id, StatusRecord { state, message: msg, progress }));
+                        }
+                    }
+                }
+                let program = status_app.or(fg_name);
+                let pwd = fg_cwd.or(pwd);
+                let _ = tx.send(Wake::BlockInfo { block, title, pwd, cols, rows, program, pid, statuses });
             });
         }
     }
@@ -941,7 +1064,7 @@ impl Backend {
 
     async fn handle_wake(&mut self, wake: Wake) {
         match wake {
-            Wake::BlockInfo { block, title, pwd, cols, rows, program, pid } => {
+            Wake::BlockInfo { block, title, pwd, cols, rows, program, pid, statuses } => {
                 let Some(meta) = self.blocks.get_mut(&block) else { return };
                 let mut dirty = false;
                 if let Some(t) = title {
@@ -981,6 +1104,19 @@ impl Backend {
                         dirty = true;
                     }
                 }
+                if !statuses.is_empty() {
+                    for (id, rec) in statuses {
+                        meta.statuses.insert(id, rec);
+                    }
+                    if let Some((activity, msg, progress)) = derive_activity(&meta.statuses) {
+                        if meta.activity != activity || meta.activity_message != msg || meta.progress != progress {
+                            meta.activity = activity;
+                            meta.activity_message = msg;
+                            meta.progress = progress;
+                            dirty = true;
+                        }
+                    }
+                }
                 if dirty {
                     self.emit_model();
                 }
@@ -992,6 +1128,50 @@ impl Backend {
                         self.attach_pane(pane).await;
                     }
                 }
+            }
+            Wake::RexCall { method, args, done } => {
+                let caller = self.caller.clone();
+                tokio::spawn(async move {
+                    let result = caller.call(&method, args).await.map_err(|e| e.to_string());
+                    let _ = done.send(result);
+                });
+            }
+            Wake::Upload { pane, name, bytes, done } => {
+                let Some((session, block)) = self.block_for_pane(pane) else {
+                    let _ = done.send(Err("No such pane.".into()));
+                    return;
+                };
+                let caller = self.caller.clone();
+                let url = self.url.clone();
+                let dial = self.dial.clone();
+                tokio::spawn(async move {
+                    let result = upload_task(&caller, &url, &dial, &session, &block, &name, &bytes).await;
+                    let _ = done.send(result);
+                });
+            }
+            Wake::Format { pane, done } => {
+                let Some((session, block)) = self.block_for_pane(pane) else {
+                    let _ = done.send(Err("No such pane.".into()));
+                    return;
+                };
+                let caller = self.caller.clone();
+                tokio::spawn(async move {
+                    let res = caller
+                        .call(
+                            "com.superlogical.terminal.format",
+                            json!({
+                                "session_id": session,
+                                "block_id": block,
+                                "args": {"format": "text", "trim": true},
+                            }),
+                        )
+                        .await;
+                    let out = match res {
+                        Ok(v) => Ok(v.get("content").and_then(|c| c.as_str()).unwrap_or("").to_string()),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    let _ = done.send(out);
+                });
             }
         }
     }
@@ -1205,8 +1385,13 @@ impl Backend {
                     if let Some(fg) = data.get("foreground") {
                         let name = fg.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let pid = fg.get("pid").and_then(|v| v.as_u64()).map(|v| v as u32);
-                        if !name.is_empty() && meta.program != name {
+                        if meta.statuses.is_empty() && !name.is_empty() && meta.program != name {
                             meta.program = name;
+                            model_dirty = true;
+                        }
+                        let cwd = fg.get("cwd").and_then(|v| v.as_str()).map(normalize_pwd).unwrap_or_default();
+                        if !cwd.is_empty() && meta.cwd != cwd {
+                            meta.cwd = cwd;
                             model_dirty = true;
                         }
                         if pid.is_some() && meta.pid != pid {
@@ -1293,7 +1478,7 @@ impl Backend {
                 let Some(sid) = self.ids.rex(*session).map(str::to_string) else {
                     return Reply::Error("No such session.".into());
                 };
-                match self.caller.call("session.destroy", json!({"session_id": sid})).await {
+                match self.caller.call("session.destroy", json!({"session_id": sid, "undoable": true})).await {
                     Ok(_) => {
                         self.remove_session(&sid);
                         Reply::Ok
@@ -1329,7 +1514,7 @@ impl Backend {
                 let Some(sid) = self.session_of_window(&window_id) else {
                     return Reply::Error("No such tab.".into());
                 };
-                match self.caller.call("session.close_window", json!({"session_id": sid, "window_id": window_id})).await {
+                match self.caller.call("session.close_window", json!({"session_id": sid, "window_id": window_id, "undoable": true})).await {
                     Ok(_) => {
                         self.refresh_view(&sid).await;
                         Reply::Ok
@@ -1413,7 +1598,7 @@ impl Backend {
                 let Some((sid, block)) = self.block_for_pane(*pane) else {
                     return Reply::Error("No such pane.".into());
                 };
-                match self.caller.call("block.close", json!({"session_id": sid, "block_id": block})).await {
+                match self.caller.call("block.close", json!({"session_id": sid, "block_id": block, "undoable": true})).await {
                     Ok(_) => {
                         self.refresh_view(&sid).await;
                         Reply::Ok

@@ -203,6 +203,66 @@ impl Store {
         self.conn.borrow().as_ref().map(|c| c.client_id())
     }
 
+    /// Calls any Rex API method on the active Rex connection.
+    pub async fn rex_call(&self, method: String, args: JsonValue) -> Result<JsonValue, String> {
+        #[cfg(target_os = "android")]
+        {
+            let rx = {
+                let conn = self.conn.borrow();
+                let Some(Link::Rex(c)) = conn.as_ref() else {
+                    return Err("Not connected to a Rex server.".into());
+                };
+                c.begin_call(method, args)?
+            };
+            rx.await.map_err(|_| "The connection to the Rex server closed.".to_string())?
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (method, args);
+            Err("Rex API calls are for the Android app.".into())
+        }
+    }
+
+    /// Reads `pane`'s terminal screen as plain text from the Rex server.
+    pub async fn rex_format(&self, pane: u64) -> Result<String, String> {
+        #[cfg(target_os = "android")]
+        {
+            let rx = {
+                let conn = self.conn.borrow();
+                let Some(Link::Rex(c)) = conn.as_ref() else {
+                    return Err("Not connected to a Rex server.".into());
+                };
+                c.begin_format(pane)?
+            };
+            rx.await.map_err(|_| "The connection to the Rex server closed.".to_string())?
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = pane;
+            Err("Terminal text preview is for the Android app.".into())
+        }
+    }
+
+    /// Uploads a base64 file to `pane`'s terminal on the Rex server.
+    pub async fn rex_upload(&self, pane: u64, name: String, data_base64: String) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        {
+            let rx = {
+                let conn = self.conn.borrow();
+                let Some(Link::Rex(c)) = conn.as_ref() else {
+                    return Err("Not connected to a Rex server.".into());
+                };
+                c.begin_upload(pane, name, &data_base64)?
+            };
+            rx.await.map_err(|_| "The connection to the Rex server closed.".to_string())?
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (pane, name, data_base64);
+            Err("File upload is for the Android app.".into())
+        }
+    }
+
     pub fn send(&self, msg: ClientMsg) {
         if let Some(c) = self.conn.borrow().as_ref() {
             crate::stats::outgoing(&msg);

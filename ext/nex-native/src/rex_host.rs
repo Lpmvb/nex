@@ -7,6 +7,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
+use tokio::sync::oneshot;
+
 use nex_core::client::ClientEvent;
 use nex_core::proto::{ClientMsg, Request, ServerInfo};
 use rex_client::adapter::RexLink as InnerLink;
@@ -57,5 +60,36 @@ impl RexLink {
 
     pub fn close(&self) {
         self.inner.close();
+    }
+
+    /// Starts a call to any Rex API method; the receiver resolves with it.
+    pub fn begin_call(&self, method: String, args: Value) -> Result<oneshot::Receiver<Result<Value, String>>, String> {
+        let (tx, rx) = oneshot::channel();
+        if self.inner.call(method, args, tx) {
+            Ok(rx)
+        } else {
+            Err("The connection to the Rex server is closed.".into())
+        }
+    }
+
+    /// Starts reading a pane's terminal screen as plain text.
+    pub fn begin_format(&self, pane: u64) -> Result<oneshot::Receiver<Result<String, String>>, String> {
+        let (tx, rx) = oneshot::channel();
+        if self.inner.format(pane, tx) {
+            Ok(rx)
+        } else {
+            Err("The connection to the Rex server is closed.".into())
+        }
+    }
+
+    /// Starts uploading a base64 file to a pane's terminal.
+    pub fn begin_upload(&self, pane: u64, name: String, data_base64: &str) -> Result<oneshot::Receiver<Result<(), String>>, String> {
+        let bytes = rex_client::data::decode_base64(data_base64)?;
+        let (tx, rx) = oneshot::channel();
+        if self.inner.upload(pane, name, bytes, tx) {
+            Ok(rx)
+        } else {
+            Err("The connection to the Rex server is closed.".into())
+        }
     }
 }

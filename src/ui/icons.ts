@@ -4,6 +4,19 @@
 // "⌘") as icons.
 
 import {
+  Bot,
+  Box,
+  Camera,
+  Code,
+  Container,
+  FileText,
+  GitBranch,
+  Image,
+  Laptop,
+  Paperclip,
+  ScanLine,
+  Undo2,
+  Wrench,
   PanelBottom,
   PanelRight,
   PanelTop,
@@ -158,6 +171,19 @@ export const icons = {
   comfortable: LayoutGrid,
   compact: Grid2x2,
   circlePlus: CirclePlus,
+  laptop: Laptop,
+  bot: Bot,
+  code: Code,
+  gitBranch: GitBranch,
+  container: Container,
+  box: Box,
+  wrench: Wrench,
+  fileText: FileText,
+  image: Image,
+  camera: Camera,
+  paperclip: Paperclip,
+  scan: ScanLine,
+  undo: Undo2,
 } as const;
 
 export type IconName = keyof typeof icons;

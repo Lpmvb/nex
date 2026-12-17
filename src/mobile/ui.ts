@@ -1,25 +1,29 @@
 // The phone's own UI state: which screen shows, the sheet over it, the key
-// bar's latched modifiers and the Settings page.
+// bar's latched modifiers and the undo notice.
 
 import { signal } from "nsh";
 
-export type MobileView = "workspace" | "hosts" | "settings" | "diagnostics";
+export type MobileView = "sessions" | "workspace" | "tabOverview" | "settings" | "diagnostics";
 
-/** The screen the app shows. Workspace covers a connecting or disconnected
- * host too: its cover says so and offers to open the hosts page. */
-export const mobileView = signal<MobileView>("workspace");
+/** The screen the app shows: the sessions home, or a terminal workspace. */
+export const mobileView = signal<MobileView>("sessions");
+
+/** Where Settings/Diagnostics return to. */
+export const settingsFrom = signal<MobileView>("sessions");
 
 /** The host being added or edited (null: the form is closed). */
-export const hostForm = signal<{ id: string | null; link?: string; name?: string; address?: string } | null>(null);
+export const hostForm = signal<{ id: string | null; name?: string; address?: string } | null>(null);
 
 export type Sheet =
-  | { kind: "sessions" }
-  | { kind: "pane" }
+  | { kind: "connect" }
+  | { kind: "pair" }
+  | { kind: "host-menu" }
+  | { kind: "host-actions"; host: string }
   | { kind: "palette" }
   | { kind: "tab-actions"; tab: number }
   | { kind: "pane-actions"; pane: number }
   | { kind: "session-actions"; session: number }
-  | { kind: "workspace-menu" }
+  | { kind: "new-pane"; session: number; pane: number }
   | { kind: "rename"; target: "session" | "tab" | "pane"; id: number; value: string }
   | { kind: "theme" }
   | { kind: "shells"; for: "newTab" | "default" }
@@ -28,7 +32,7 @@ export type Sheet =
   | { kind: "composer"; pane: number }
   | { kind: "theme-actions"; theme: string };
 
-/** The sheet open over the workspace (null: none). */
+/** The sheet open over a screen (null: none). */
 export const sheet = signal<Sheet | null>(null);
 
 export function closeSheet() {
@@ -46,10 +50,27 @@ export function resetKeyMods() {
 export const settingsCategory = signal<string>("interface");
 export const settingsSubPage = signal<string | null>(null);
 
-export function openSettings(page = "interface") {
+export function openSettings(page = "index") {
   settingsCategory.set(page);
   settingsSubPage.set(null);
   mobileView.set("settings");
+}
+
+/** The undo-close notice over the workspace (null: none). */
+export const undoTip = signal<{ title: string } | null>(null);
+
+let undoTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function showUndoTip(title: string) {
+  undoTip.set({ title });
+  if (undoTimer) clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => undoTip.set(null), 6000);
+}
+
+export function hideUndoTip() {
+  undoTip.set(null);
+  if (undoTimer) clearTimeout(undoTimer);
+  undoTimer = null;
 }
 
 /** Where the workspace's cover shows it is disconnected. */

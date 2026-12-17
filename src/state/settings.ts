@@ -258,7 +258,7 @@ export const defaultSettings: Settings = {
   appIcon: "green-black",
   keyBarKeys: [],
   keyBarSymbols: false,
-  keyBarJoystick: false,
+  keyBarJoystick: true,
   keyBarHaptics: true,
   tailscaleEnabled: false,
   tailscaleHostname: "nex-android",
@@ -267,7 +267,7 @@ export const defaultSettings: Settings = {
   autoInstallUpdates: true,
   shareUsage: true,
   lastUpdateCheck: null,
-  revision: 7,
+  revision: 8,
 };
 
 const KEY = "nex.settings.v1";
@@ -329,7 +329,10 @@ export async function loadSettings(): Promise<void> {
       // Before revision 7 the icon was Green Gray by default; every setting is
       // saved, so a saved "green-gray" is that default.
       if ((stored.revision ?? 1) < 7 && stored.appIcon === "green-gray") delete stored.appIcon;
-      stored.revision = 7;
+      // Before revision 8 the phone's arrow joystick was off by default; it
+      // now matches Rex for iOS's key bar, so the old default gives way.
+      if ((stored.revision ?? 1) < 8) delete stored.keyBarJoystick;
+      stored.revision = 8;
       settings.set(merge(defaultSettings, stored));
     }
   } catch {

@@ -1,6 +1,6 @@
-// The phone and tablet app: Nex as a client of a remote Nex server (nexd on
-// a computer), with Rex for iOS's interaction: a hosts list, a session
-// list, tabs, a full-screen terminal and a key bar over the keyboard.
+// The phone app: Rex for iOS's interaction — a sessions home grouped by
+// host, a full-screen terminal per session with swipeable panes and a Tab
+// Overview, the key bar and composer, and Settings in grouped cards.
 
 import { cleanup, effect, untracked, UrlScheme, View } from "nsh";
 import { BackHandler } from "nsh/mobile";
@@ -12,17 +12,17 @@ import { diagnosticsOpen, overlay, settingsOpen, settingsPage } from "../state/u
 import { tabOfPane } from "../nex/client";
 import * as A from "../nex/actions";
 import { ConfirmClose, Toasts } from "../overlays/Notices";
-import { startRex, currentSessionId } from "../nex/client";
-import { status } from "../nex/client";
-import { activeHost, activeHostId, connectHost, hostById, hostsLoaded, loadHosts, parseConnectLink } from "./hosts";
-import { HostForm, HostsPage } from "./HostsPage";
+import { startRex, currentSessionId, status } from "../nex/client";
+import { activeHost, activeHostId, connectHost, hostById, hostsLoaded, loadHosts } from "./hosts";
+import { HostForm } from "./HostsPage";
 import { MobileDiagnostics } from "./MobileDiagnostics";
 import { MobileSettings } from "./MobileSettings";
-import { PAGES } from "../settings/SettingsWindow";
 import { MobileSheet } from "./MobileSheet";
 import { MobileWorkspace } from "./MobileWorkspace";
+import { SessionsScreen } from "./SessionsScreen";
+import { TabOverview } from "./TabOverview";
 import { watchTailscale } from "./tailscale";
-import { closeSheet, hostForm, mobileView, sheet } from "./ui";
+import { closeSheet, hostForm, mobileView, settingsFrom, sheet } from "./ui";
 
 function showPane(pane: number) {
   const where = tabOfPane(pane);
@@ -30,6 +30,7 @@ function showPane(pane: number) {
   currentSessionId.set(where.session.id);
   void A.selectTab(where.tab.id);
   void A.focusPane(pane);
+  void A.markSeen(pane);
   mobileView.set("workspace");
 }
 
@@ -45,9 +46,6 @@ function pageToSheet(page: any) {
       return { kind: "rename" as const, target: "pane" as const, id: page.pane, value: "" };
     case "theme":
       return { kind: "theme" as const };
-    case "newTabShell":
-    case "defaultShell":
-      return { kind: "shells" as const, for: page.kind === "newTabShell" ? ("newTab" as const) : ("default" as const) };
     case "goToDirectory":
       return { kind: "dir" as const, pane: page.pane, insert: page.insert };
     case "moveToTab":
@@ -66,28 +64,34 @@ export function MobileApp() {
   startNotifications(showPane);
   watchTailscale();
 
-  // Reconnect the host the app was last on, once the hosts are loaded.
+  // Connect the host the app was last on, once the hosts are loaded; the
+  // sessions home shows it connecting.
   let reconnected = false;
   effect(() => {
     if (!hostsLoaded() || reconnected) return;
     reconnected = true;
     untracked(() => {
       const id = activeHostId();
-      if (id && hostById(id)) {
-        mobileView.set("workspace");
-        void connectHost(id);
-      } else mobileView.set("hosts");
+      if (id && hostById(id)) void connectHost(id);
+      mobileView.set("sessions");
     });
   });
 
-  // A nex:// link handed to the app (a tap on a shared connect link, or a
-  // QR code's contents scanned by the camera app) opens the Add Host form
-  // with its address and token filled in; the person confirms with Save.
+  // Remember where Settings and Diagnostics were opened from.
+  let lastView: "sessions" | "workspace" | "tabOverview" = "sessions";
+  effect(() => {
+    const v = mobileView();
+    untracked(() => {
+      if (v === "settings" || v === "diagnostics") settingsFrom.set(lastView);
+      else lastView = v;
+    });
+  });
+
+  // A rex:// link handed to the app (from the browser or another app).
   cleanup(
     UrlScheme.on("open", (open) => {
-      const parsed = parseConnectLink(open.url);
-      if (!parsed) return;
-      hostForm.set({ id: null, link: open.url });
+      if (!open.url) return;
+      mobileView.set("sessions");
     }),
   );
 
@@ -107,24 +111,23 @@ export function MobileApp() {
     untracked(() => {
       settingsOpen.set(false);
       const page = settingsPage();
-      if (!page || page === "general" || page === "shortcuts") settingsPage.set("index");
+      if (!page || page === "shortcuts") settingsPage.set("index");
       mobileView.set("settings");
     });
   });
 
-  // The palette's pages (opened by commands) become the phone's sheets.
+  // The desktop palette's pages (opened by commands) become the phone's sheets.
   effect(() => {
     const o = overlay();
     if (!o) return;
     untracked(() => {
       overlay.set(null);
-      if (o.kind === "palette") sheet.set(o.page ? pageToSheet(o.page) : { kind: "palette" });
-      else sheet.set({ kind: "sessions" });
+      sheet.set(o.kind === "palette" ? (o.page ? pageToSheet(o.page) : { kind: "palette" }) : { kind: "host-menu" });
     });
   });
 
-  // Android's back button: a sheet first, then the host form, then back to
-  // the workspace from Settings or Hosts.
+  // Android's back button: a sheet first, then the host form, then the
+  // screen before this one.
   BackHandler.on("press", () => {
     if (sheet()) {
       closeSheet();
@@ -135,28 +138,20 @@ export function MobileApp() {
       return true;
     }
     const view = mobileView();
-    if (view === "settings") {
-      // Settings walks back the way it came: a sub-page to its parent, a
-      // category to the list, the list to the workspace.
-      const page = settingsPage();
-      const parent = page === "terminal:font" ? "terminal" : page.startsWith("status:") ? "notifications" : PAGES.find((p) => p.id === page)?.parent ?? null;
-      if (parent) {
-        settingsPage.set(parent);
-        return true;
-      }
-      if (page && page !== "index" && page !== "general") {
+    if (view === "settings" || view === "diagnostics") {
+      if (view === "settings" && settingsPage() !== "index" && settingsPage() !== "") {
         settingsPage.set("index");
         return true;
       }
-      mobileView.set(activeHost() ? "workspace" : "hosts");
+      mobileView.set(settingsFrom());
       return true;
     }
-    if (view === "diagnostics") {
+    if (view === "tabOverview") {
       mobileView.set("workspace");
       return true;
     }
-    if (view === "hosts" && activeHost()) {
-      mobileView.set("workspace");
+    if (view === "workspace") {
+      mobileView.set("sessions");
       return true;
     }
     return false;
@@ -164,16 +159,20 @@ export function MobileApp() {
 
   return (
     <View class="flex-1 bg-chrome" style={{ paddingTop: "env(safe-area-inset-top)" }} testID="mobile-app">
-      <If when={mobileView() === "settings"} else={
-        <If when={mobileView() === "diagnostics"} else={
-          <If when={mobileView() === "hosts" || !activeHost()} else={<MobileWorkspace />}>
-            <HostsPage />
-          </If>
-        }>
-          <MobileDiagnostics />
-        </If>
-      }>
+      <If when={mobileView() === "sessions"}>
+        <SessionsScreen />
+      </If>
+      <If when={mobileView() === "workspace"}>
+        <MobileWorkspace />
+      </If>
+      <If when={mobileView() === "tabOverview"}>
+        <TabOverview />
+      </If>
+      <If when={mobileView() === "settings"}>
         <MobileSettings />
+      </If>
+      <If when={mobileView() === "diagnostics"}>
+        <MobileDiagnostics />
       </If>
       <If when={hostForm() != null}>
         <HostForm />

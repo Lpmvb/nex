@@ -106,6 +106,10 @@ pub struct NexTerminalProps {
     pub report_focus: Prop<bool>,
     /// What screen readers call it.
     pub accessibility_label: Prop<Option<SharedString>>,
+    /// A preview tile (Tab Overview): draws the pane but never asks the
+    /// server for a size and takes no input.
+    #[prop(default = false)]
+    pub preview: Prop<bool>,
 }
 
 /// The events of a [`NexTerminal`].
@@ -301,6 +305,8 @@ struct View_ {
     mouse_encoder: Rc<RefCell<mouse::Encoder>>,
     gesture: Rc<RefCell<Gesture>>,
     search: Rc<RefCell<Option<Search>>>,
+    /// A preview tile: never asks for the pane's size, takes no input.
+    preview: Rc<Cell<bool>>,
     epoch: Instant,
 }
 
@@ -357,6 +363,9 @@ impl View_ {
     /// Asks the server for the size this view's layout fits (once it is
     /// laid out); takes the block's size back from another client.
     fn claim_size(&self) {
+        if self.preview.get() {
+            return;
+        }
         let (cols, rows) = self.layout.get();
         if cols == 0 || rows == 0 {
             return;
@@ -846,6 +855,9 @@ impl View_ {
     /// a long press extends the selection. The mouse is reported as touches
     /// on desktops too and is left to the mouse handlers.
     fn touch(&self, e: &TouchEvent) {
+        if self.preview.get() {
+            return;
+        }
         let Some(p) = e.points.iter().find(|p| p.changed) else { return };
         if p.pointer_type == PointerType::Mouse {
             return;
@@ -1249,6 +1261,7 @@ pub fn NexTerminal(props: NexTerminalProps, cx: Scope<NexTerminalEvent>) -> impl
         mouse_encoder: Rc::new(RefCell::new(mouse::Encoder::new().expect("mouse encoder"))),
         gesture: Rc::new(RefCell::new(Gesture::new().expect("selection gesture"))),
         search: Rc::new(RefCell::new(None)),
+        preview: Rc::new(Cell::new(props.preview.get_untracked())),
         epoch: Instant::now(),
     };
     cx.methods(NexTerminalApi { t: v.clone() });
@@ -1394,6 +1407,9 @@ pub fn NexTerminal(props: NexTerminalProps, cx: Scope<NexTerminalEvent>) -> impl
             let cols = (((b.size.width.0 - 2.0 * px_) / m.cell_w).floor() as i32).clamp(2, 1000) as u16;
             let rows = (((b.size.height.0 - 2.0 * py_) / m.line_h).floor() as i32).clamp(1, 500) as u16;
             v.layout.set((cols, rows));
+            if v.preview.get() {
+                return;
+            }
             let first = pending_size.get().is_none() && term().requested.get() == (0, 0);
             pending_size.set(Some((cols, rows)));
             v.cx.emit(NexTerminalEvent::Resize(cols as f64, rows as f64));

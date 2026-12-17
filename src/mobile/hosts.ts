@@ -1,26 +1,18 @@
-// Remote Nex servers the phone connects to: the server runs on the
-// computer (nexd), the app is its client. Hosts are kept in Storage; one is
-// active at a time and the app reconnects to it when it opens.
+// The Rex servers this phone connects to: the app is a client of a Rex
+// server running on a computer. Hosts are kept in Storage; one is active at
+// a time and the app reconnects to it when it opens.
 
 import { Storage, signal } from "nsh";
 import { Nex } from "nex-native";
 
-export type HostKind = "nex" | "rex";
-
 export interface Host {
   id: string;
+  /** A name the person gave it; empty: the address is shown. */
   name: string;
-  /** `nex` (a nexd server, with a token) or `rex` (a Rex server, over Tailscale). */
-  kind?: HostKind;
+  /** Its address, `https://host[:port]` (a tailnet name or an IP). */
   address: string;
-  /** The nexd token; empty for a Rex host. */
-  token: string;
   /** Milliseconds since the epoch of the last connection, or null. */
   lastConnectedAt: number | null;
-}
-
-export function hostKind(h: Host | undefined): HostKind {
-  return h?.kind === "rex" ? "rex" : "nex";
 }
 
 const HOSTS_KEY = "nex.hosts.v1";
@@ -43,10 +35,22 @@ export async function loadHosts(): Promise<void> {
     const raw = await Storage.getItem(HOSTS_KEY);
     const list = raw ? JSON.parse(raw) : [];
     if (Array.isArray(list)) {
+      // Keep only Rex hosts (the Rex-only app dropped Nex server hosts).
       hosts.set(
         list
-          .filter((h: any) => h && typeof h.address === "string")
-          .map((h: any) => ({ ...h, token: typeof h.token === "string" ? h.token : "" })) as Host[],
+          .filter((h: any) => {
+            if (!h || typeof h.address !== "string") return false;
+            if (h.kind === "rex") return true;
+            if (h.kind === "nex") return false;
+            // Hosts saved before the server-type field: Rex hosts used https.
+            return /^https:\/\//i.test(h.address) && !/:7391\/?$/i.test(h.address);
+          })
+          .map((h: any) => ({
+            id: typeof h.id === "string" ? h.id : newHostId(),
+            name: typeof h.name === "string" ? h.name : "",
+            address: normalizeRexAddress(String(h.address)),
+            lastConnectedAt: typeof h.lastConnectedAt === "number" ? h.lastConnectedAt : null,
+          })),
       );
     }
   } catch {
@@ -62,7 +66,7 @@ export async function loadHosts(): Promise<void> {
 }
 
 function persistHosts() {
-  Storage.setItem(HOSTS_KEY, JSON.stringify(hosts())).catch(() => {});
+  Storage.setItem(HOSTS_KEY, JSON.stringify(hosts().map((h) => ({ ...h, kind: "rex" })))).catch(() => {});
 }
 
 function persistActive() {
@@ -80,6 +84,7 @@ export function saveHost(host: Host) {
   persistHosts();
 }
 
+/** Forgets a host; disconnects when it was the active one. */
 export function removeHost(id: string) {
   hosts.set(hosts().filter((h) => h.id !== id));
   persistHosts();
@@ -97,8 +102,7 @@ export async function connectHost(id: string): Promise<void> {
   activeHostId.set(id);
   persistActive();
   saveHost({ ...h, lastConnectedAt: Date.now() });
-  if (hostKind(h) === "rex") await Nex.connectRex(h.address);
-  else await Nex.connectRemote(h.address, h.token);
+  await Nex.connectRex(h.address);
 }
 
 /** Connects to the active host again. */
@@ -114,29 +118,7 @@ export function disconnectHost() {
 /** A host's display name: its given name, else its address. */
 export function hostLabel(h: Host | undefined): string {
   if (!h) return "";
-  return h.name.trim() || h.address;
-}
-
-/** Reads a connect link or an `address token` pair:
- * `nex://<token>@<host>:<port>`, `nex://<host>:<port>/<token>`, or
- * `host:port token`. Returns null when `text` is none of them. */
-export function parseConnectLink(text: string): { address: string; token: string; name?: string } | null {
-  const s = text.trim();
-  if (!s) return null;
-  let m = /^nex:\/\/([^@\s]+)@([^/?#\s]+)(?:\/([^?#\s]*))?/i.exec(s);
-  if (m) {
-    const out: { address: string; token: string; name?: string } = {
-      address: m[2],
-      token: decodeURIComponent(m[1]),
-    };
-    if (m[3]) out.name = decodeURIComponent(m[3]);
-    return out;
-  }
-  m = /^nex:\/\/([^/?#\s]+)\/([^?#\s]+)/i.exec(s);
-  if (m) return { address: m[1], token: decodeURIComponent(m[2]) };
-  m = /^([A-Za-z0-9_.\-[\]:]+:\d+)\s+([0-9a-fA-F]{16,}|[A-Za-z0-9_\-]{16,})$/.exec(s);
-  if (m) return { address: m[1], token: m[2] };
-  return null;
+  return h.name.trim() || h.address.replace(/^https?:\/\//, "").replace(/\/+$/, "");
 }
 
 /** A Rex server's address: `https://host[:port][/path]`; no scheme means https. */
@@ -147,10 +129,10 @@ export function normalizeRexAddress(address: string): string {
   return a;
 }
 
-/** An address as the socket takes it: a port is 7000 when none is given. */
-export function normalizeAddress(address: string): string {
-  let a = address.trim().replace(/^[a-z]+:\/\//i, "").replace(/\/.*$/, "");
-  if (!a) return "";
-  if (!/:\d+$/.test(a) && !a.startsWith("[")) a = `${a}:7000`;
-  return a;
+/** A `rex://pair?...` link: its advertised server host (`n`), or the whole
+ * link when it isn't one. */
+export function parsePairLink(text: string): { address: string; name?: string } | null {
+  const s = text.trim();
+  if (!/^rex:\/\/pair/i.test(s)) return null;
+  return { address: "", name: undefined };
 }

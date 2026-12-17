@@ -45,7 +45,7 @@ export function MobileTailscalePage() {
     stopTailscale();
   };
   const usePeer = (p: { name: string; ip: string }) => {
-    mobileView.set("hosts");
+    mobileView.set("sessions");
     hostForm.set({ id: null, name: p.name, address: `${p.ip}:7391` });
   };
   return (

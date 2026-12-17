@@ -1,15 +1,15 @@
 // The key bar over the keyboard, as Rex for iOS has it: Esc, Tab, Ctrl and
-// Alt (which latch for the next key), the arrow keys (or a joystick to drag,
-// Settings ▸ Keyboard), characters a phone keyboard hides, and a button
-// that shows or hides the keyboard. Keys are encoded by libghostty through
-// the terminal's `key`.
+// Alt (which latch for the next key), one arrow joystick, Compose and a
+// button that hides the keyboard. Swiping up on the bar opens the composer.
+// Keys are encoded by libghostty through the terminal's `key`.
 
-import { cleanup, computed, keyboardFrame, Keyboard, Scroll, signal, Text, View } from "nsh";
+import { cleanup, computed, Keyboard, PanResponder, Scroll, signal, Text, View } from "nsh";
 import { Haptics } from "nsh/mobile";
 import { terminalRef } from "../state/ui";
 import { settings } from "../state/settings";
 import { barKeyLabel, barKeys, type BarKey } from "./key-catalog";
-import { keyMods, resetKeyMods } from "./ui";
+import { closeSheet, keyMods, resetKeyMods, sheet } from "./ui";
+import { isLight } from "./theme";
 
 function haptic() {
   if (!settings().keyBarHaptics) return;
@@ -20,9 +20,28 @@ function haptic() {
   }
 }
 
-/** A key bar key: a 34 pt capsule that repeats while held when `repeat` is
- * set (the arrows, Backspace). */
-function Key(props: { label: string; active?: boolean; repeat?: boolean; wide?: boolean; onPress: () => void; testID?: string }) {
+interface KeyColors {
+  bg: string;
+  border: string;
+  text: string;
+}
+
+function keyColors(terminalBg: string | undefined): KeyColors {
+  if (isLight(terminalBg)) return { bg: "#0000000f", border: "#0000001c", text: "#111111" };
+  return { bg: "#ffffff1f", border: "#ffffff2b", text: "#ffffff" };
+}
+
+/** One keycap; repeats while held when `repeat` is set. */
+function Key(props: {
+  label: string;
+  active?: boolean;
+  repeat?: boolean;
+  wide?: boolean;
+  colors: KeyColors;
+  onPress: () => void;
+  onHold?: () => void;
+  testID?: string;
+}) {
   let delay: ReturnType<typeof setTimeout> | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
   let repeated = false;
@@ -36,20 +55,24 @@ function Key(props: { label: string; active?: boolean; repeat?: boolean; wide?: 
   return (
     <View
       testID={props.testID}
-      class={`h-[34px] ${props.wide ? "min-w-[54px]" : "min-w-[40px]"} px-2.5 items-center justify-center rounded-[8px] border ${
-        props.active ? "bg-primary border-primary" : "bg-tab border-tab-border"
-      }`}
+      class={`h-[36px] ${props.wide ? "min-w-[48px]" : "min-w-[36px]"} px-2 items-center justify-center rounded-[7px]`}
+      style={{
+        backgroundColor: props.active ? "#0a84ff" : props.colors.bg,
+        borderWidth: 1,
+        borderColor: props.active ? "#0a84ff" : props.colors.border,
+      }}
       focusable={false}
       accessibilityLabel={props.label}
       role="button"
       onPressDown={() => {
         repeated = false;
-        if (!props.repeat) return;
+        if (!props.repeat && !props.onHold) return;
         stop();
         delay = setTimeout(() => {
           repeated = true;
-          timer = setInterval(() => props.onPress(), 60);
-        }, 380);
+          if (props.onHold) props.onHold();
+          else if (props.repeat) timer = setInterval(() => props.onPress(), 65);
+        }, 360);
       }}
       onPressUp={stop}
       onPress={() => {
@@ -60,9 +83,11 @@ function Key(props: { label: string; active?: boolean; repeat?: boolean; wide?: 
         }
         props.onPress();
       }}
-      activeStyle={{ opacity: 0.55 }}
+      activeStyle={{ opacity: 0.5 }}
     >
-      <Text class={`text-[13px] font-medium ${props.active ? "text-primary-foreground" : "text-foreground"}`}>{props.label}</Text>
+      <Text class="text-[14px] font-medium" style={{ color: props.active ? "#ffffff" : props.colors.text }}>
+        {props.label}
+      </Text>
     </View>
   );
 }
@@ -70,10 +95,9 @@ function Key(props: { label: string; active?: boolean; repeat?: boolean; wide?: 
 type Dir = "up" | "down" | "left" | "right";
 const ARROW: Record<Dir, string> = { up: "↑", down: "↓", left: "←", right: "→" };
 
-/** The joystick: drag from the middle toward a direction to send that arrow
- * key, again and again while the finger stays that way. It claims its
- * touches so the bar's scroll view does not take a horizontal drag. */
-function Joystick(props: { onDir: (d: Dir) => void }) {
+/** The arrow joystick: hold and slide toward an arrow to send it, keep
+ * holding to repeat; a quick flick sends one arrow. */
+function Joystick(props: { colors: KeyColors; onDir: (d: Dir) => void }) {
   const dir = signal<Dir | null>(null);
   let origin = { x: 0, y: 0 };
   let timer: ReturnType<typeof setInterval> | null = null;
@@ -102,7 +126,7 @@ function Joystick(props: { onDir: (d: Dir) => void }) {
   const move = (e: any) => {
     const dx = (e.pageX ?? 0) - origin.x;
     const dy = (e.pageY ?? 0) - origin.y;
-    if (Math.hypot(dx, dy) < 8) {
+    if (Math.hypot(dx, dy) < 10) {
       set(null);
       return;
     }
@@ -111,7 +135,8 @@ function Joystick(props: { onDir: (d: Dir) => void }) {
   return (
     <View
       testID="key-joystick"
-      class="w-[64px] h-[34px] rounded-[8px] border border-tab-border bg-tab items-center justify-center"
+      class="w-[52px] h-[36px] rounded-[7px] items-center justify-center"
+      style={{ backgroundColor: props.colors.bg, borderWidth: 1, borderColor: props.colors.border }}
       accessibilityLabel="Arrow joystick"
       onStartShouldSetResponder={() => true}
       onResponderGrant={(e: any) => {
@@ -124,12 +149,14 @@ function Joystick(props: { onDir: (d: Dir) => void }) {
       onResponderTerminate={stop}
       onResponderTerminationRequest={() => false}
     >
-      <Text class={`text-[13px] font-medium ${dir() ? "text-primary" : "text-foreground"}`}>{dir() ? ARROW[dir()!] : "✥"}</Text>
+      <Text class="text-[14px] font-medium" style={{ color: dir() ? "#0a84ff" : props.colors.text }}>
+        {dir() ? ARROW[dir()!] : "✛"}
+      </Text>
     </View>
   );
 }
 
-export function KeyBar(props: { pane: number | null }) {
+export function KeyBar(props: { pane: number | null; terminalBg?: string }) {
   // Pressing a view takes the focus from the terminal's hidden input, which
   // puts the keyboard away: the key bar hands the focus straight back so the
   // keyboard stays where it was (the key bar sits inside the keyboard's area).
@@ -148,8 +175,6 @@ export function KeyBar(props: { pane: number | null }) {
     keyMods.set({ ctrl: k === "ctrl" ? on : false, alt: k === "alt" ? on : false });
     refocus();
   };
-  // Typing a key on the bar spends the latch too (Ctrl then C via the soft
-  // keyboard is the common case; Ctrl then a bar key is a handier one).
   const press = (k: BarKey) => {
     haptic();
     if (k.id === "ctrl" || k.id === "alt") return toggle(k.id);
@@ -157,45 +182,57 @@ export function KeyBar(props: { pane: number | null }) {
     if (k.key) return key(k.key);
     if (k.text != null) return text(k.text);
   };
-  const keyboardOpen = () => keyboardFrame().height > 0;
-  const toggleKeyboard = () => {
+  const openComposer = () => {
     haptic();
-    if (keyboardOpen()) Keyboard.dismiss();
-    else terminalRef(props.pane)?.focus();
+    if (props.pane != null) sheet.set({ kind: "composer", pane: props.pane });
   };
-  const mods = keyMods;
+  // Swipe up on the bar opens the composer (Rex for iOS's gesture).
+  const pan = PanResponder.create({
+    onMoveShouldSetPanResponder: (_e: any, g: any) => g.dy < -12 && Math.abs(g.dy) > Math.abs(g.dx) * 1.4,
+    onPanResponderRelease: (_e: any, g: any) => {
+      if (g.dy < -34) openComposer();
+    },
+  });
+  const colors = keyColors(props.terminalBg);
   const keys = computed(() => barKeys(settings().keyBarKeys));
-  const joystick = () => settings().keyBarJoystick;
+  const showJoystick = computed(() => settings().keyBarJoystick && keys().some((k) => k.arrow));
   const symbols = () => settings().keyBarSymbols;
-  // The arrow keys the bar holds, for the joystick to replace; it takes the
-  // place of the first one shown.
-  const showJoystick = computed(() => joystick() && keys().some((k) => k.arrow));
   return (
-    <View class="bg-chrome border-t border-pane-border" testID="key-bar">
-      <View class="flex-row items-center">
-        <Scroll horizontal scrollbar={false} keyboardShouldPersistTaps="handled" class="flex-1 min-w-0" contentClass="flex-row items-center gap-1.5 px-2 py-1.5">
-          <Each of={keys()} key={(k: BarKey) => k.id}>
-            {(k: any) => {
-              const it = () => k();
-              if (it().arrow && showJoystick()) {
-                return <If when={it().id === keys().find((x) => x.arrow)!.id}>{<Joystick onDir={(d) => { haptic(); key(d); }} />}</If>;
-              }
+    <View testID="key-bar" {...pan.panHandlers} class="pt-1.5 pb-1.5">
+      <Scroll horizontal scrollbar={false} keyboardShouldPersistTaps="handled" contentClass="flex-row items-center gap-1 px-2" class="min-h-[38px]">
+        <Each of={keys()} key={(k: BarKey) => k.id}>
+          {(k: any) => {
+            const it = () => k();
+            if (it().arrow && showJoystick()) {
               return (
-                <Key
-                  testID={`key-${it().id}`}
-                  label={barKeyLabel(it(), symbols())}
-                  active={it().id === "ctrl" ? mods().ctrl : it().id === "alt" ? mods().alt : false}
-                  repeat={!!it().repeat}
-                  onPress={() => press(it())}
-                />
+                <If when={it().id === keys().find((x) => x.arrow)!.id}>
+                  <Joystick colors={colors} onDir={(d) => { haptic(); key(d); }} />
+                </If>
               );
-            }}
-          </Each>
-        </Scroll>
-        <View class="pl-1 pr-2">
-          <Key label={keyboardOpen() ? "Hide ⌨" : "Show ⌨"} wide active={keyboardOpen()} onPress={toggleKeyboard} testID="key-keyboard" />
-        </View>
-      </View>
+            }
+            return (
+              <Key
+                testID={`key-${it().id}`}
+                label={barKeyLabel(it(), symbols())}
+                colors={colors}
+                active={it().id === "ctrl" ? keyMods().ctrl : it().id === "alt" ? keyMods().alt : false}
+                repeat={!!it().repeat}
+                onPress={() => press(it())}
+              />
+            );
+          }}
+        </Each>
+        <Key testID="key-compose" label="Compose" wide colors={colors} onPress={openComposer} />
+        <Key
+          testID="key-keyboard"
+          label="⌨"
+          colors={colors}
+          onPress={() => {
+            haptic();
+            Keyboard.dismiss();
+          }}
+        />
+      </Scroll>
     </View>
   );
 }
