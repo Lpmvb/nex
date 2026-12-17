@@ -134,7 +134,7 @@ export function MobileTailscalePage() {
             </View>
           </View>
         </If>
-        <If when={ts().state === "error" && !!ts().error}>
+        <If when={!!ts().error}>
           <View class="rounded-[10px] border border-destructive-bg bg-destructive-bg/40 px-3 py-2.5 mt-3">
             <Text class="text-[13px] text-destructive">{ts().error}</Text>
           </View>
@@ -143,7 +143,7 @@ export function MobileTailscalePage() {
       <If when={(ts().peers ?? []).length > 0}>
         <Section title="Devices on Your Tailnet" footnote="Use a device's address as a host, then enter nexd's token.">
           <Card>
-            <Each of={ts().peers ?? []} key={(p: any) => p().ip}>
+            <Each of={ts().peers ?? []} key={(p: any) => p.ip}>
               {(p: any, i: any) => (
                 <View>
                   {i() > 0 ? <View class="h-px bg-separator mx-3" /> : null}

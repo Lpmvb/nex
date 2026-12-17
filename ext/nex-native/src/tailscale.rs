@@ -165,11 +165,22 @@ impl Worker {
                 let srv = srv.clone();
                 let target = target.clone();
                 tokio::spawn(async move {
-                    match srv.dial_tcp(&target).await {
-                        Ok(mut remote) => {
+                    let dial = tokio::time::timeout(Duration::from_secs(10), srv.dial_tcp(&target)).await;
+                    match dial {
+                        Ok(Ok(mut remote)) => {
+                            set_status(|s| s.error = None);
                             let _ = tokio::io::copy_bidirectional(&mut local, &mut remote).await;
                         }
-                        Err(e) => log::warn!("tailscale: dial {target}: {e}"),
+                        Ok(Err(e)) => {
+                            let message = format!("Tailscale could not reach {target}: {e}");
+                            log::warn!("{message}");
+                            set_status(|s| s.error = Some(message));
+                        }
+                        Err(_) => {
+                            let message = format!("Tailscale timed out reaching {target}");
+                            log::warn!("{message}");
+                            set_status(|s| s.error = Some(message));
+                        }
                     }
                 });
             }
