@@ -15,6 +15,7 @@ import { NotificationsPage, StatusPage } from "../settings/NotificationsPages";
 import { activeHost, connectHost, disconnectHost, hostLabel, hosts, removeHost } from "./hosts";
 import { KEY_CATALOG, barKeyLabel, barKeys } from "./key-catalog";
 import { MobileThemesPage } from "./MobileThemesPage";
+import { MobileTailscalePage } from "./MobileTailscale";
 import { hostForm, mobileView } from "./ui";
 
 interface Category {
@@ -31,6 +32,7 @@ const CATEGORIES: Category[] = [
   { id: "keyboard", title: "Keyboard", detail: "Key bar keys, symbols, joystick, haptics", icon: "keyboard" },
   { id: "notifications", title: "Notifications", detail: "Activity, sounds and system notifications", icon: "bell" },
   { id: "hosts", title: "Hosts", detail: "Nex servers this device connects to", icon: "server" },
+  { id: "tailscale", title: "Tailscale", detail: "Join your tailnet from this app", icon: "globe" },
   { id: "developer", title: "Developer", detail: "Developer mode and Diagnostics", icon: "hammer" },
   { id: "about", title: "About", detail: "Version and the connected server", icon: "info" },
 ];
@@ -354,6 +356,7 @@ function Page() {
       {page() === "notifications" ? <NotificationsPage /> : null}
       {page().startsWith("status:") ? <StatusPage kind={page().slice(7) as any} /> : null}
       {page() === "hosts" ? <HostsSettings /> : null}
+      {page() === "tailscale" ? <MobileTailscalePage /> : null}
       {page() === "developer" ? <MobileDeveloperPage /> : null}
       {page() === "about" ? <AboutPage /> : null}
     </>

@@ -16,6 +16,8 @@ mod stats;
 mod store;
 mod superkeys;
 mod terminal;
+#[cfg(target_os = "android")]
+mod tailscale;
 
 use nsh_core::JsonValue;
 use nsh_core::prelude::*;
@@ -161,6 +163,45 @@ impl Nex {
         std::env::var("COMPUTERNAME")
             .or_else(|_| std::env::var("HOSTNAME"))
             .unwrap_or_else(|_| "localhost".into())
+    }
+
+    /// Starts this app's own Tailscale node (Android only): `hostname` names
+    /// this device on the tailnet; `auth_key` may be empty, in which case the
+    /// user signs in at the URL `tailscale_status` reports. Its keys are kept
+    /// in the app's data folder, so it stays signed in across restarts.
+    pub async fn tailscale_start(hostname: String, auth_key: String) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        {
+            let dir = nsh_core::data_dir()
+                .ok_or_else(|| "This device has no app data folder.".to_string())?
+                .join("tailscale");
+            crate::tailscale::start(dir, hostname, auth_key)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (hostname, auth_key);
+            Err("Tailscale is built into the Android app only.".into())
+        }
+    }
+
+    /// Stops this app's Tailscale node.
+    pub fn tailscale_stop() {
+        #[cfg(target_os = "android")]
+        crate::tailscale::stop();
+    }
+
+    /// This app's Tailscale node, as JSON: `{ state, ip, loginUrl, error,
+    /// hostname, peers: [{ name, ip, exitNode }] }` (`state`: `stopped`,
+    /// `starting`, `needsLogin`, `running` or `error`).
+    pub fn tailscale_status() -> String {
+        #[cfg(target_os = "android")]
+        {
+            crate::tailscale::status_json()
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            r#"{"state":"stopped","peers":[]}"#.into()
+        }
     }
 
     /// The user's name.

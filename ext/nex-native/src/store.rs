@@ -311,7 +311,12 @@ impl Store {
         let target = self.target.borrow().clone();
         let result = blocking(move || -> Result<(Connection, Origin), String> {
             let (address, token, origin) = match target {
-                Some((address, token)) => (address, token, Origin::Remote),
+                Some((address, token)) => {
+                    // A tailnet address goes through the app's Tailscale node.
+                    #[cfg(target_os = "android")]
+                    let address = crate::tailscale::route(&address);
+                    (address, token, Origin::Remote)
+                }
                 None => {
                     let (ep, origin) = client::ensure_local_server().map_err(|e| e.to_string())?;
                     (ep.address, ep.token, origin)

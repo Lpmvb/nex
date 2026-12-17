@@ -72,8 +72,11 @@ shows them with touch interaction, following Rex for iOS:
   and haptics.
 - **Composer**: type a longer message in a sheet and insert or send it with Enter; Go to Directory and Insert Path
   browse the server's folders.
+- **Tailscale** in Settings: the app joins your tailnet from inside itself (a userspace node, no system VPN), so a
+  computer's tailnet address (`100.x.y.z`) works from any network; sign in with an auth key or the link the app shows,
+  and add a tailnet device as a host from its list.
 - **Command palette**, Themes (pick, Edit, Duplicate, Delete, Import), Settings (Interface, Themes, Terminal, Keyboard,
-  Notifications, Hosts, Developer, About), Diagnostics (the network trace, in Developer mode), and system
+  Notifications, Hosts, Tailscale, Developer, About), Diagnostics (the network trace, in Developer mode), and system
   notifications from programs that ask (OSC 9 / 777), opening the pane they came from.
 
 On the computer, start a server other devices can reach (its address and token are written to `server.json` and

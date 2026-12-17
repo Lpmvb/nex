@@ -10,7 +10,7 @@ export type MobileView = "workspace" | "hosts" | "settings" | "diagnostics";
 export const mobileView = signal<MobileView>("workspace");
 
 /** The host being added or edited (null: the form is closed). */
-export const hostForm = signal<{ id: string | null; link?: string } | null>(null);
+export const hostForm = signal<{ id: string | null; link?: string; name?: string; address?: string } | null>(null);
 
 export type Sheet =
   | { kind: "sessions" }

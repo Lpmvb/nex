@@ -146,6 +146,14 @@ export interface Settings {
   keyBarJoystick: boolean;
   /** Key bar presses feel a light haptic. */
   keyBarHaptics: boolean;
+  // Tailscale (Settings ▸ Tailscale, Android)
+  /** Nex keeps its own Tailscale node running (Android only). */
+  tailscaleEnabled: boolean;
+  /** The name this device takes on the tailnet. */
+  tailscaleHostname: string;
+  /** An auth key (`tskey-auth-…`) that signs this device in without a
+   * browser; empty: sign in at the link the app shows. */
+  tailscaleAuthKey: string;
   // Updates (Settings ▸ General)
   /** Download a new version in the background as soon as it is found. */
   autoDownloadUpdates: boolean;
@@ -252,6 +260,9 @@ export const defaultSettings: Settings = {
   keyBarSymbols: false,
   keyBarJoystick: false,
   keyBarHaptics: true,
+  tailscaleEnabled: false,
+  tailscaleHostname: "nex-android",
+  tailscaleAuthKey: "",
   autoDownloadUpdates: true,
   autoInstallUpdates: true,
   shareUsage: true,

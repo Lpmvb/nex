@@ -21,6 +21,7 @@ import { MobileSettings } from "./MobileSettings";
 import { PAGES } from "../settings/SettingsWindow";
 import { MobileSheet } from "./MobileSheet";
 import { MobileWorkspace } from "./MobileWorkspace";
+import { watchTailscale } from "./tailscale";
 import { closeSheet, hostForm, mobileView, sheet } from "./ui";
 
 function showPane(pane: number) {
@@ -63,6 +64,7 @@ export function MobileApp() {
   void startRex(false);
   void loadHosts();
   startNotifications(showPane);
+  watchTailscale();
 
   // Reconnect the host the app was last on, once the hosts are loaded.
   let reconnected = false;

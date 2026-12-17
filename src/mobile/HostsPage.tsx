@@ -137,8 +137,8 @@ export function HostsPage() {
 export function HostForm() {
   const editing = hostForm()?.id ? hosts().find((h) => h.id === hostForm()!.id) : undefined;
   const initial = hostForm()?.link ? parseConnectLink(hostForm()!.link!) : null;
-  const name = signal(editing?.name ?? initial?.name ?? "");
-  const address = signal(editing?.address ?? initial?.address ?? "");
+  const name = signal(editing?.name ?? initial?.name ?? hostForm()?.name ?? "");
+  const address = signal(editing?.address ?? initial?.address ?? hostForm()?.address ?? "");
   const token = signal(editing?.token ?? initial?.token ?? "");
   const link = signal(hostForm()?.link ?? "");
   const error = signal<string | null>(null);
@@ -214,7 +214,7 @@ export function HostForm() {
           <Text class="text-[13px] text-destructive">{error()}</Text>
         </If>
         <Text class="text-[12px] text-fg-muted">
-          On the computer, run: nexd --listen 0.0.0.0:7000. Its token is in server.json where nexd keeps it (~/Library/Application Support/nex on macOS, ~/.local/share/nex on Linux). Both machines must reach each other on the network.
+          On the computer, run: nexd --listen 0.0.0.0:7000. Its token is in server.json where nexd keeps it (~/Library/Application Support/nex on macOS, ~/.local/share/nex on Linux). Both machines must reach each other on the network: on the same Wi-Fi, or over Tailscale with its switch on in Settings.
         </Text>
         <If when={editing != null}>
           <View class="pt-4">

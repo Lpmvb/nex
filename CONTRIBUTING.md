@@ -75,7 +75,10 @@ bar's keys live in `src/mobile/key-catalog.ts` and are arranged in Settings ▸ 
 holds the directory browser, the composer and a theme's actions; `MobileThemesPage.tsx` and `MobileDiagnostics.tsx`
 are the phone's Themes and Diagnostics; `nsh.json`'s `"schemes": ["nex"]` makes `nex://<token>@<host>:<port>` links
 open the Add Host form. System notifications (`src/state/notify.ts`) name each notification `nex:pane:<id>:<kind>` so
-a press opens its pane.
+a press opens its pane. Tailscale is the app's own node (`ext/nex-native/src/tailscale.rs`, Android-only dependency on
+`geiserx_tailscale`, the Rust port of Go's `tsnet`): a worker thread runs it, `Nex.tailscaleStart/Stop/Status` drive it
+from `src/mobile/tailscale.ts`, and `store.rs` sends a connection to a tailnet address (`100.64.0.0/10`) through a
+local forwarding listener when the node runs.
 
 Builds need `nsh` 0.10, the Android SDK/NDK, a JDK (`JAVA_HOME` for `apksigner`) and Zig 0.17 (`ZIG`), and only the
 arm64 ABI unless the other Rust targets are installed:
