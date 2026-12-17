@@ -5,13 +5,22 @@
 import { Storage, signal } from "nsh";
 import { Nex } from "nex-native";
 
+export type HostKind = "nex" | "rex";
+
 export interface Host {
   id: string;
   name: string;
+  /** `nex` (a nexd server, with a token) or `rex` (a Rex server, over Tailscale). */
+  kind?: HostKind;
   address: string;
+  /** The nexd token; empty for a Rex host. */
   token: string;
   /** Milliseconds since the epoch of the last connection, or null. */
   lastConnectedAt: number | null;
+}
+
+export function hostKind(h: Host | undefined): HostKind {
+  return h?.kind === "rex" ? "rex" : "nex";
 }
 
 const HOSTS_KEY = "nex.hosts.v1";
@@ -35,7 +44,9 @@ export async function loadHosts(): Promise<void> {
     const list = raw ? JSON.parse(raw) : [];
     if (Array.isArray(list)) {
       hosts.set(
-        list.filter((h: any) => h && typeof h.address === "string" && typeof h.token === "string") as Host[],
+        list
+          .filter((h: any) => h && typeof h.address === "string")
+          .map((h: any) => ({ ...h, token: typeof h.token === "string" ? h.token : "" })) as Host[],
       );
     }
   } catch {
@@ -86,7 +97,8 @@ export async function connectHost(id: string): Promise<void> {
   activeHostId.set(id);
   persistActive();
   saveHost({ ...h, lastConnectedAt: Date.now() });
-  await Nex.connectRemote(h.address, h.token);
+  if (hostKind(h) === "rex") await Nex.connectRex(h.address);
+  else await Nex.connectRemote(h.address, h.token);
 }
 
 /** Connects to the active host again. */
@@ -125,6 +137,14 @@ export function parseConnectLink(text: string): { address: string; token: string
   m = /^([A-Za-z0-9_.\-[\]:]+:\d+)\s+([0-9a-fA-F]{16,}|[A-Za-z0-9_\-]{16,})$/.exec(s);
   if (m) return { address: m[1], token: m[2] };
   return null;
+}
+
+/** A Rex server's address: `https://host[:port][/path]`; no scheme means https. */
+export function normalizeRexAddress(address: string): string {
+  let a = address.trim().replace(/\/+$/, "");
+  if (!a) return "";
+  if (!/^https?:\/\//i.test(a)) a = `https://${a}`;
+  return a;
 }
 
 /** An address as the socket takes it: a port is 7000 when none is given. */

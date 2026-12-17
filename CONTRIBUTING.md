@@ -77,8 +77,19 @@ are the phone's Themes and Diagnostics; `nsh.json`'s `"schemes": ["nex"]` makes 
 open the Add Host form. System notifications (`src/state/notify.ts`) name each notification `nex:pane:<id>:<kind>` so
 a press opens its pane. Tailscale is the app's own node (`ext/nex-native/src/tailscale.rs`, Android-only dependency on
 `geiserx_tailscale`, the Rust port of Go's `tsnet`): a worker thread runs it, `Nex.tailscaleStart/Stop/Status` drive it
-from `src/mobile/tailscale.ts`, and `store.rs` sends a connection to a tailnet address (`100.64.0.0/10`) through a
-local forwarding listener when the node runs.
+from `src/mobile/tailscale.ts`, and `store.rs` sends a connection to a tailnet address (`100.64.0.0/10`) or a
+`*.ts.net` name through a local forwarding listener when the node runs. The node honors a tailnet's own DERP server
+(`insecure-derp`, for a self-signed derper); `vendor/geiserx_ts_control` is a copy of the crate that also names such a
+server by its IP when its DERP map entry has no host name, wired in with `.cargo/config.toml`'s `paths` override.
+
+A **Rex server** is a second kind of host (Android): `crates/rex-client` speaks Rex's own API — the control WebSocket
+(`/api/control`, `rex.control.v1`, JSON hello/request/event) and a block's terminal data stream (`/api/data`,
+`rex.data.terminal.v1`: a Ghostty snapshot then the program's output, with `rex1` APC resize/theme/exit messages
+filtered out). `adapter.rs` in that crate presents a Rex server as a Nex server: Rex sessions, windows and blocks
+become `Model` sessions, tabs and panes, terminal streams become `Snapshot` + `Output`, and the app's requests become
+Rex method calls (`session.bootstrap`, `session.new_split`, `terminal.write`, …). `ext/nex-native/src/rex_host.rs`
+connects it (tailnet hosts through the embedded Tailscale node) and `store.rs` keeps either a Nex or a Rex link.
+Hosts carry `kind: "nex" | "rex"`; `src/mobile/HostsPage.tsx` has the server type picker.
 
 Builds need `nsh` 0.10, the Android SDK/NDK, a JDK (`JAVA_HOME` for `apksigner`) and Zig 0.17 (`ZIG`), and only the
 arm64 ABI unless the other Rust targets are installed:

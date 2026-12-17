@@ -1,3 +1,8 @@
+# Use the local crates our patches live in (cargo's `paths` override):
+# vendor/geiserx_ts_control gives a tailnet's own DERP server an IP name when
+# its DERP map entry has no host name, so TLS to it works (as Go's client does).
+paths = ["vendor/geiserx_ts_control"]
+
 # libghostty-vt's official Windows build links with lld (no Zig needed).
 [env]
 GHOSTTY_VT_PREBUILT_MSVC = "1"

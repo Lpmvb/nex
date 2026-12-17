@@ -76,10 +76,77 @@ pub struct PaneTerm {
     pub title: RefCell<String>,
 }
 
+/// The connection to whichever server the app is showing.
+pub enum Link {
+    Nex(Connection),
+    #[cfg(target_os = "android")]
+    Rex(crate::rex_host::RexLink),
+}
+
+impl Link {
+    pub fn client_id(&self) -> ClientId {
+        match self {
+            Link::Nex(c) => c.client_id,
+            #[cfg(target_os = "android")]
+            Link::Rex(c) => c.client_id,
+        }
+    }
+    pub fn info(&self) -> &ServerInfo {
+        match self {
+            Link::Nex(c) => &c.info,
+            #[cfg(target_os = "android")]
+            Link::Rex(c) => &c.info,
+        }
+    }
+    pub fn address(&self) -> &str {
+        match self {
+            Link::Nex(c) => &c.address,
+            #[cfg(target_os = "android")]
+            Link::Rex(c) => &c.address,
+        }
+    }
+    pub fn send(&self, msg: ClientMsg) -> bool {
+        match self {
+            Link::Nex(c) => c.send(msg),
+            #[cfg(target_os = "android")]
+            Link::Rex(c) => c.send(msg),
+        }
+    }
+    pub fn close(&self) {
+        match self {
+            Link::Nex(c) => c.close(),
+            #[cfg(target_os = "android")]
+            Link::Rex(c) => c.close(),
+        }
+    }
+    pub fn request(&self, request: Request) -> u64 {
+        match self {
+            Link::Nex(c) => Connection::request(c, request),
+            #[cfg(target_os = "android")]
+            Link::Rex(c) => c.request(request),
+        }
+    }
+}
+
+impl crate::stats::RequestSender for Link {
+    fn request(&self, request: Request) -> u64 {
+        Link::request(self, request)
+    }
+}
+
+/// What to connect to: a Nex server by address and token, or a Rex server
+/// by its https address.
+#[derive(Clone)]
+enum Target {
+    Nex { address: String, token: String },
+    #[cfg(target_os = "android")]
+    Rex { url: String },
+}
+
 pub struct Store {
-    conn: RefCell<Option<Connection>>,
-    /// The server to connect to instead of the local one: `(address, token)`.
-    target: RefCell<Option<(String, String)>>,
+    conn: RefCell<Option<Link>>,
+    /// The server to connect to instead of the local one.
+    target: RefCell<Option<Target>>,
     /// Whether a dropped connection connects again (cleared by `disconnect`).
     desired: Cell<bool>,
     pub status: Signal<Status>,
@@ -133,7 +200,7 @@ impl Store {
     }
 
     pub fn client_id(&self) -> Option<ClientId> {
-        self.conn.borrow().as_ref().map(|c| c.client_id)
+        self.conn.borrow().as_ref().map(|c| c.client_id())
     }
 
     pub fn send(&self, msg: ClientMsg) {
@@ -261,7 +328,17 @@ impl Store {
     /// keeping it for reconnects.
     pub async fn connect_remote(self: &Rc<Self>, address: String, token: String) {
         self.close_current();
-        *self.target.borrow_mut() = Some((address, token));
+        *self.target.borrow_mut() = Some(Target::Nex { address, token });
+        self.desired.set(true);
+        self.status.set(Status { state: "idle".into(), ..Status::default() });
+        self.connect().await;
+    }
+
+    /// Connects to the Rex server at `url`, keeping it for reconnects.
+    #[cfg(target_os = "android")]
+    pub async fn connect_rex(self: &Rc<Self>, url: String) {
+        self.close_current();
+        *self.target.borrow_mut() = Some(Target::Rex { url });
         self.desired.set(true);
         self.status.set(Status { state: "idle".into(), ..Status::default() });
         self.connect().await;
@@ -309,25 +386,37 @@ impl Store {
         });
         let (tx, mut rx) = mpsc::unbounded::<ClientEvent>();
         let target = self.target.borrow().clone();
-        let result = blocking(move || -> Result<(Connection, Origin), String> {
-            let (address, token, origin) = match target {
-                Some((address, token)) => {
+        let result = blocking(move || -> Result<(Link, Origin), String> {
+            match target {
+                Some(Target::Nex { address, token }) => {
                     // A tailnet address goes through the app's Tailscale node.
                     #[cfg(target_os = "android")]
                     let address = crate::tailscale::route(&address);
-                    (address, token, Origin::Remote)
+                    let tx2 = tx.clone();
+                    let conn = Connection::connect(&address, &token, "Nex", move |ev| {
+                        let _ = tx2.unbounded_send(ev);
+                    })
+                    .map_err(|e| e.to_string())?;
+                    Ok((Link::Nex(conn), Origin::Remote))
+                }
+                #[cfg(target_os = "android")]
+                Some(Target::Rex { url }) => {
+                    let tx2 = tx.clone();
+                    let link = crate::rex_host::RexLink::connect(&url, move |ev| {
+                        let _ = tx2.unbounded_send(ev);
+                    })?;
+                    Ok((Link::Rex(link), Origin::Remote))
                 }
                 None => {
                     let (ep, origin) = client::ensure_local_server().map_err(|e| e.to_string())?;
-                    (ep.address, ep.token, origin)
+                    let tx2 = tx.clone();
+                    let conn = Connection::connect(&ep.address, &ep.token, "Nex", move |ev| {
+                        let _ = tx2.unbounded_send(ev);
+                    })
+                    .map_err(|e| e.to_string())?;
+                    Ok((Link::Nex(conn), origin))
                 }
-            };
-            let tx2 = tx.clone();
-            let conn = Connection::connect(&address, &token, "Nex", move |ev| {
-                let _ = tx2.unbounded_send(ev);
-            })
-            .map_err(|e| e.to_string())?;
-            Ok((conn, origin))
+            }
         })
         .await;
         let (conn, origin) = match result.map_err(|e| e.to_string()).and_then(|r| r) {
@@ -355,9 +444,9 @@ impl Store {
                 }
                 .into()
             ),
-            address: Some(conn.address.clone()),
-            client_id: Some(conn.client_id),
-            server: Some(conn.info.clone()),
+            address: Some(conn.address().to_string()),
+            client_id: Some(conn.client_id()),
+            server: Some(conn.info().clone()),
             generation: gen_,
         });
         *self.conn.borrow_mut() = Some(conn);

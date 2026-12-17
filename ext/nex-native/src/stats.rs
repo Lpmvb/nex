@@ -349,9 +349,21 @@ pub fn outgoing(msg: &ClientMsg) {
     with(|r| r.record(Dir::Out, kind, detail, m.pane, m.bytes));
 }
 
+/// What `request` needs of a connection: sending a request and giving back
+/// its id.
+pub trait RequestSender {
+    fn request(&self, request: Request) -> u64;
+}
+
+impl RequestSender for Connection {
+    fn request(&self, request: Request) -> u64 {
+        Connection::request(self, request)
+    }
+}
+
 /// Sends `request` on `c` and records it, to be matched with its reply;
 /// returns its id (the store's `request`).
-pub fn request(c: &Connection, request: Request) -> u64 {
+pub fn request(c: &impl RequestSender, request: Request) -> u64 {
     if !with(|r| r.recording) {
         return c.request(request);
     }

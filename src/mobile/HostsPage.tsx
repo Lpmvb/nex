@@ -6,9 +6,9 @@ import { computed, Scroll, signal, Text, View } from "nsh";
 import { Input } from "nsh/base";
 import * as A from "../nex/actions";
 import { status } from "../nex/client";
-import { AppMark, Button, Card, Icon, IconButton, Section, color } from "../ui";
+import { AppMark, Button, Card, Icon, IconButton, Section, Segmented, color } from "../ui";
 import { settingsPage } from "../state/ui";
-import { activeHost, connectHost, hostLabel, hosts, newHostId, normalizeAddress, parseConnectLink, removeHost, saveHost, type Host } from "./hosts";
+import { activeHost, connectHost, hostKind, hostLabel, hosts, newHostId, normalizeAddress, normalizeRexAddress, parseConnectLink, removeHost, saveHost, type Host, type HostKind } from "./hosts";
 import { hostForm, mobileView } from "./ui";
 
 /** A large touch field for the phone (16 pt text, 42 pt tall). */
@@ -149,6 +149,7 @@ export function HostForm() {
   const editing = hostForm()?.id ? hosts().find((h) => h.id === hostForm()!.id) : undefined;
   const initial = hostForm()?.link ? parseConnectLink(hostForm()!.link!) : null;
   const name = signal(editing?.name ?? initial?.name ?? hostForm()?.name ?? "");
+  const kind = signal<HostKind>(editing ? hostKind(editing) : "nex");
   const address = signal(editing?.address ?? initial?.address ?? hostForm()?.address ?? "");
   const token = signal(editing?.token ?? initial?.token ?? "");
   const link = signal(hostForm()?.link ?? "");
@@ -178,13 +179,22 @@ export function HostForm() {
   };
 
   const save = () => {
-    const a = normalizeAddress(address());
-    const t = token().trim();
+    const isRex = kind() === "rex";
+    const a = isRex ? normalizeRexAddress(address()) : normalizeAddress(address());
+    const t = isRex ? "" : token().trim();
     if (!a) {
-      error.set("Enter the server's address, such as 192.168.1.20:7000.");
+      error.set(
+        isRex
+          ? "Enter the Rex server's address, such as https://moon-rex.tail7ba961.ts.net."
+          : "Enter the server's address, such as 192.168.1.20:7000.",
+      );
       return;
     }
-    if (!t) {
+    if (isRex && !/^https?:\/\/[^/\s]+/i.test(a)) {
+      error.set("Enter a full address such as https://moon-rex.tail7ba961.ts.net.");
+      return;
+    }
+    if (!isRex && !t) {
       error.set("Enter the server's token (its server.json's \"token\").");
       return;
     }
@@ -192,6 +202,7 @@ export function HostForm() {
     const host: Host = {
       id,
       name: name().trim(),
+      kind: kind(),
       address: a,
       token: t,
       lastConnectedAt: editing?.lastConnectedAt ?? null,
@@ -217,16 +228,59 @@ export function HostForm() {
       </View>
       <View class="flex-1" style={{ paddingBottom: "env(keyboard-inset-height)" }}>
       <Scroll class="flex-1" keyboardShouldPersistTaps="handled" contentClass="px-4 py-4 gap-4">
-        <Field label="Connect link (optional)" value={link()} onChange={applyLink} placeholder="nex://token@192.168.1.20:7000" mono />
+        <View class="gap-1.5">
+          <Text class="text-[12px] text-fg-secondary">Server type</Text>
+          <Segmented
+            label="Server type"
+            testID="host-kind"
+            value={kind()}
+            options={[
+              { value: "nex" as HostKind, label: "Nex server" },
+              { value: "rex" as HostKind, label: "Rex server" },
+            ]}
+            onChange={(v) => {
+              kind.set(v);
+              error.set(null);
+            }}
+          />
+        </View>
+        <If when={kind() === "nex"}>
+          <Field label="Connect link (optional)" value={link()} onChange={applyLink} placeholder="nex://token@192.168.1.20:7000" mono />
+        </If>
         <Field label="Name (optional)" value={name()} onChange={(v) => { name.set(v); }} placeholder="Mac mini" />
-        <Field label="Address" value={address()} onChange={onAddress} placeholder="192.168.1.20:7000" mono testID="host-address" />
-        <Field label="Token" value={token()} onChange={(v) => { token.set(v); error.set(null); }} placeholder="From server.json on the server" mono testID="host-token" onSubmit={save} />
+        <If
+          when={kind() === "rex"}
+          else={
+            <Field label="Address" value={address()} onChange={onAddress} placeholder="192.168.1.20:7000" mono testID="host-address" />
+          }
+        >
+          <Field
+            label="Address"
+            value={address()}
+            onChange={(v) => { address.set(v); error.set(null); }}
+            placeholder="https://moon-rex.tail7ba961.ts.net"
+            mono
+            testID="host-address"
+          />
+        </If>
+        <If when={kind() === "nex"}>
+          <Field label="Token" value={token()} onChange={(v) => { token.set(v); error.set(null); }} placeholder="From server.json on the server" mono testID="host-token" onSubmit={save} />
+        </If>
         <If when={error() != null}>
           <Text class="text-[13px] text-destructive">{error()}</Text>
         </If>
-        <Text class="text-[12px] text-fg-muted">
-          On the computer, run: nexd --listen 0.0.0.0:7000. Its token is in server.json where nexd keeps it (~/Library/Application Support/nex on macOS, ~/.local/share/nex on Linux). Both machines must reach each other on the network: on the same Wi-Fi, or over Tailscale with its switch on in Settings.
-        </Text>
+        <If
+          when={kind() === "rex"}
+          else={
+            <Text class="text-[12px] text-fg-muted">
+              On the computer, run: nexd --listen 0.0.0.0:7000. Its token is in server.json where nexd keeps it (~/Library/Application Support/nex on macOS, ~/.local/share/nex on Linux). Both machines must reach each other on the network: on the same Wi-Fi, or over Tailscale with its switch on in Settings.
+            </Text>
+          }
+        >
+          <Text class="text-[12px] text-fg-muted">
+            The Rex server's address as it shows on your tailnet, such as https://moon-rex.tail7ba961.ts.net (Rex for Mac: Settings ▸ Serve over Tailscale, or rex server status on the machine). Rex admits devices signed in to your tailnet, so there is no token: turn on Tailscale in Settings ▸ Tailscale on this phone first.
+          </Text>
+        </If>
         <If when={editing != null}>
           <View class="pt-4">
             <Button variant="destructive" size="lg" label="Forget This Host" onPress={remove} />

@@ -75,6 +75,10 @@ shows them with touch interaction, following Rex for iOS:
 - **Tailscale** in Settings: the app joins your tailnet from inside itself (a userspace node, no system VPN), so a
   computer's tailnet address (`100.x.y.z`) works from any network; sign in with an auth key or the link the app shows,
   and add a tailnet device as a host from its list.
+- **Rex servers**: Add Host has a server type for a Rex server too. Point it at the Rex server's tailnet address
+  (`https://<computer>.<tailnet>.ts.net`, as Rex for Mac shows with its Tailscale on); its sessions, windows and
+  blocks show as this app's sessions, tabs and panes, with the terminal, typing, splits, renames and directory
+  browsing working through Rex's own API. No token: Rex admits devices signed in to your tailnet.
 - **Command palette**, Themes (pick, Edit, Duplicate, Delete, Import), Settings (Interface, Themes, Terminal, Keyboard,
   Notifications, Hosts, Tailscale, Developer, About), Diagnostics (the network trace, in Developer mode), and system
   notifications from programs that ask (OSC 9 / 777), opening the pane they came from.

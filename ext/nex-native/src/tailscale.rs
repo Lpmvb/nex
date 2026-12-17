@@ -295,46 +295,80 @@ pub fn status_json() -> String {
     serde_json::to_string(&status()).unwrap_or_else(|_| "{}".into())
 }
 
-/// Whether `address` (`host:port`) names a tailnet IPv4 address.
-fn is_tailnet_address(address: &str) -> bool {
-    let Some((host, _)) = address.rsplit_once(':') else {
-        return false;
+/// Whether `host` is on the tailnet: a tailnet IPv4 address (100.64.0.0/10)
+/// or a MagicDNS name (`…ts.net`).
+fn needs_tailscale(host: &str) -> bool {
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        let o = ip.octets();
+        return o[0] == 100 && (o[1] & 0xc0) == 64;
+    }
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    h.ends_with(".ts.net")
+}
+
+/// A tailnet device's address from the known tailnet peers: `host` is a
+/// MagicDNS name (`moon-rex.tail7ba961.ts.net`) or its short name.
+fn resolve_tailnet_host(host: &str) -> Option<String> {
+    let s = status();
+    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    let short = h.split('.').next().unwrap_or("");
+    for p in &s.peers {
+        let pn = p.name.trim_end_matches('.').to_ascii_lowercase();
+        if pn == h || pn.split('.').next() == Some(short) {
+            return Some(p.ip.clone());
+        }
+    }
+    None
+}
+
+/// A local `127.0.0.1` forwarding port to `host:port` when the node can carry
+/// it (it runs and the host is on the tailnet), else `None`.
+pub fn route_host(host: &str, port: u16) -> Option<String> {
+    if !needs_tailscale(host) || status().state != "running" {
+        return None;
+    }
+    // Names resolve against the tailnet's peers; the node dials addresses.
+    let target_host = if host.parse::<Ipv4Addr>().is_ok() {
+        host.to_string()
+    } else {
+        resolve_tailnet_host(host)?
     };
-    let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<Ipv4Addr>() else {
-        return false;
-    };
-    let o = ip.octets();
-    o[0] == 100 && (o[1] & 0xc0) == 64
+    let target = format!("{target_host}:{port}");
+    let (tx, rx) = sync_channel(1);
+    if !send(Cmd::Bridge { target, reply: tx }) {
+        return None;
+    }
+    match rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(local)) => Some(local.to_string()),
+        _ => None,
+    }
 }
 
 /// The address `Connection::connect` should dial for `address`: the local
 /// forwarding port when the node runs and `address` is on the tailnet, else
 /// `address` as given.
 pub fn route(address: &str) -> String {
-    if !is_tailnet_address(address) || status().state != "running" {
+    let Some((host, port)) = address.rsplit_once(':') else {
         return address.to_owned();
-    }
-    let (tx, rx) = sync_channel(1);
-    if !send(Cmd::Bridge { target: address.to_owned(), reply: tx }) {
+    };
+    let Ok(port) = port.parse::<u16>() else {
         return address.to_owned();
-    }
-    match rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(local)) => local.to_string(),
-        _ => address.to_owned(),
-    }
+    };
+    route_host(host.trim_matches(|c| c == '[' || c == ']'), port).unwrap_or_else(|| address.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_tailnet_address;
+    use super::needs_tailscale;
 
     #[test]
-    fn tailnet_addresses_are_cgnat() {
-        assert!(is_tailnet_address("100.92.152.27:7391"));
-        assert!(is_tailnet_address("100.64.0.1:1"));
-        assert!(!is_tailnet_address("100.128.0.1:1"));
-        assert!(!is_tailnet_address("192.168.1.5:7391"));
-        assert!(!is_tailnet_address("example.com:7391"));
-        assert!(!is_tailnet_address("10.0.2.2:7391"));
+    fn tailnet_hosts_are_cgnat_or_magicdns() {
+        assert!(needs_tailscale("100.92.152.27"));
+        assert!(needs_tailscale("100.64.0.1"));
+        assert!(needs_tailscale("moon-rex.tail7ba961.ts.net"));
+        assert!(!needs_tailscale("100.128.0.1"));
+        assert!(!needs_tailscale("192.168.1.5"));
+        assert!(!needs_tailscale("example.com"));
+        assert!(!needs_tailscale("10.0.2.2"));
     }
 }

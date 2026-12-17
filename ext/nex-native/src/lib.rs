@@ -17,6 +17,8 @@ mod store;
 mod superkeys;
 mod terminal;
 #[cfg(target_os = "android")]
+mod rex_host;
+#[cfg(target_os = "android")]
 mod tailscale;
 
 use nsh_core::JsonValue;
@@ -51,6 +53,18 @@ impl Nex {
     pub async fn connect_remote(address: String, token: String) {
         let s = store::store();
         s.connect_remote(address, token).await;
+    }
+
+    /// Connects to a Rex server at `url` (Android only), such as
+    /// `https://moon-rex.tail7ba961.ts.net`: its sessions, windows and
+    /// blocks show as this app's sessions, tabs and panes. A Rex server has
+    /// no token; it admits callers by the network they come from (this app's
+    /// Tailscale node).
+    pub async fn connect_rex(url: String) {
+        #[cfg(target_os = "android")]
+        store::store().connect_rex(url).await;
+        #[cfg(not(target_os = "android"))]
+        let _ = url;
     }
 
     /// Ends the connection and stops reconnecting.
