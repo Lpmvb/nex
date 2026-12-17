@@ -25,6 +25,7 @@ use nsh_core::JsonValue;
 use nsh_core::{TouchEvent, TouchPhase};
 use nsh_core::canvas::{CanvasTextAlign, CanvasTextBaseline};
 use nsh_core::keymap::Modifiers;
+use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
 use nex_core::emu::ghostty_vt::key::{self as gkey, Mods};
 use nex_core::emu::ghostty_vt::mouse;
@@ -157,6 +158,7 @@ pub struct NexTerminalApi {
 impl NexTerminalApi {
     /// Takes the keyboard focus.
     pub fn focus(&self) {
+        self.t.claim_size();
         self.t.sink.focus();
     }
 
@@ -278,6 +280,8 @@ struct View_ {
     metrics: Memo<Metrics>,
     pad: Memo<(f32, f32)>,
     size: Rc<Cell<(f32, f32)>>,
+    /// The cells this view's layout fits, as last laid out.
+    layout: Rc<Cell<(u16, u16)>>,
     blink_on: Signal<bool>,
     drag: Rc<Cell<Option<DragKind>>>,
     sink_sent: Rc<RefCell<String>>,
@@ -350,7 +354,19 @@ impl View_ {
         t
     }
 
+    /// Asks the server for the size this view's layout fits (once it is
+    /// laid out); takes the block's size back from another client.
+    fn claim_size(&self) {
+        let (cols, rows) = self.layout.get();
+        if cols == 0 || rows == 0 {
+            return;
+        }
+        let t = self.term();
+        store().request_size(&t, cols, rows);
+    }
+
     fn send(&self, data: &[u8]) {
+        self.claim_size();
         let t = self.term();
         // Typing ends a scrollback view.
         if t.emu.borrow().display_offset() != 0 {
@@ -837,6 +853,7 @@ impl View_ {
         let (lx, ly) = (p.location.x.0, p.location.y.0);
         match e.phase {
             TouchPhase::Start => {
+                self.claim_size();
                 let mut st = self.touch.borrow_mut();
                 *st = TouchState::default();
                 if e.points.len() == 1 {
@@ -1215,6 +1232,7 @@ pub fn NexTerminal(props: NexTerminalProps, cx: Scope<NexTerminalEvent>) -> impl
         metrics,
         pad,
         size: Rc::new(Cell::new((0.0, 0.0))),
+        layout: Rc::new(Cell::new((0, 0))),
         blink_on: signal(true),
         drag: Rc::new(Cell::new(None)),
         sink_sent: Rc::new(RefCell::new(String::new())),
@@ -1375,6 +1393,7 @@ pub fn NexTerminal(props: NexTerminalProps, cx: Scope<NexTerminalEvent>) -> impl
             let (px_, py_) = v.pad.get_untracked();
             let cols = (((b.size.width.0 - 2.0 * px_) / m.cell_w).floor() as i32).clamp(2, 1000) as u16;
             let rows = (((b.size.height.0 - 2.0 * py_) / m.line_h).floor() as i32).clamp(1, 500) as u16;
+            v.layout.set((cols, rows));
             let first = pending_size.get().is_none() && term().requested.get() == (0, 0);
             pending_size.set(Some((cols, rows)));
             v.cx.emit(NexTerminalEvent::Resize(cols as f64, rows as f64));
@@ -1394,6 +1413,19 @@ pub fn NexTerminal(props: NexTerminalProps, cx: Scope<NexTerminalEvent>) -> impl
             }
         }
     };
+
+    // A new connection, or coming back to the app, asks for this view's
+    // size again: another client may have changed the terminal's size.
+    {
+        let v = v.clone();
+        effect(move || {
+            let connected = store().status.get().state == "connected";
+            if !connected || lifecycle() != Lifecycle::Active {
+                return;
+            }
+            untracked(|| v.claim_size());
+        });
+    }
 
     // The rows: one canvas each, bound to that row's paint.
     let rows_view = {

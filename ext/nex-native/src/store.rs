@@ -554,6 +554,11 @@ impl Store {
             }
             ServerMsg::Resized { pane, cols, rows } => {
                 let Some(t) = self.terms.borrow().get(&pane).cloned() else { return };
+                // A size we did not ask for: another client took the block's
+                // size. Forget our request so the next claim sends it again.
+                if t.requested.get() != (cols, rows) {
+                    t.requested.set((0, 0));
+                }
                 t.emu.borrow_mut().resize(cols, rows);
                 self.mark_dirty(pane);
             }
