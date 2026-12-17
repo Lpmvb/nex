@@ -7,6 +7,7 @@ import { Input } from "nsh/base";
 import * as A from "../nex/actions";
 import { status } from "../nex/client";
 import { AppMark, Button, Card, Icon, IconButton, Section, color } from "../ui";
+import { settingsPage } from "../state/ui";
 import { activeHost, connectHost, hostLabel, hosts, newHostId, normalizeAddress, parseConnectLink, removeHost, saveHost, type Host } from "./hosts";
 import { hostForm, mobileView } from "./ui";
 
@@ -89,6 +90,16 @@ export function HostsPage() {
         <If when={hasActive()}>
           <Button variant="tinted" size="md" label="Done" onPress={() => mobileView.set("workspace")} />
         </If>
+        <IconButton
+          icon="gear"
+          variant="toolbar"
+          label="Settings"
+          onPress={() => {
+            settingsPage.set("index");
+            mobileView.set("settings");
+          }}
+          testID="hosts-settings"
+        />
         <Button variant="primary" size="md" label="Add Host" onPress={() => hostForm.set({ id: null })} testID="add-host" />
       </View>
       <Scroll class="flex-1" contentClass="px-4 pb-8 gap-4">
